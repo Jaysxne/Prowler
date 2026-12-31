@@ -152,7 +152,7 @@ public class GameIconTests
     }
 
     [Fact]
-    public void Load_WithNoIconGivesTheProwlLogo()
+    public void Load_WithNoIconGivesTheProwlerLogo()
     {
         using Aperture.Image logo = GameIcon.Load(default);
 

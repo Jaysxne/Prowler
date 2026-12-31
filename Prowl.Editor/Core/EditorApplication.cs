@@ -189,7 +189,7 @@ public partial class EditorApplication : Game
         // BEFORE registries scan so user types are visible to all registries
         StartupProject? startupProject = Program.StartupProject;
         bool projectAlreadyInitialized = startupProject?.TryActivate() == true;
-        if (projectAlreadyInitialized) Window.Title = $"Prowl Editor - {Project.Current!.Name}";
+        if (projectAlreadyInitialized) Window.Title = $"Prowler Editor - {Project.Current!.Name}";
 
         EditorRegistries.Initialize();
 
@@ -645,7 +645,7 @@ public partial class EditorApplication : Game
             if (Project.Current != null)
             {
                 using FrameStatScope projectStats = FrameStats.Editor.Scope();
-                Window.Title = $"Prowl Editor - {Project.Current.Name}";
+                Window.Title = $"Prowler Editor - {Project.Current.Name}";
 
                 // Load a current build before the registries scan it, as the --project path does; a stale one is left to the
                 // startup compile, and files waiting on an importer it registers import once it loads.

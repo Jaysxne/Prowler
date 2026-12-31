@@ -363,7 +363,7 @@ public class CliTests : EditorTestHarness
 
         // Must not walk past the worktree's .git file into the parent checkout.
         CliUsageException ex = Assert.Throws<CliUsageException>(() => Prowl.Cli.Program.FindEditor(null, nested));
-        Assert.Contains("No running Prowl editor found", ex.Message);
+        Assert.Contains("No running Prowler editor found", ex.Message);
 
         // Once the worktree has its own lock file, walking up from a subfolder finds it.
         Directory.CreateDirectory(Path.Combine(worktree, "Library"));
@@ -1511,7 +1511,7 @@ public class AgentFilesTests : EditorTestHarness
 
         AgentFiles.Write(Project.RootPath, Project.LibraryPath);
         Assert.DoesNotContain("old advice", File.ReadAllText(Skill));
-        Assert.Contains("# Driving the Prowl editor", File.ReadAllText(Skill));
+        Assert.Contains("# Driving the Prowler editor", File.ReadAllText(Skill));
         Assert.Contains("`.claude/skills/prowl-cli/SKILL.md`:", File.ReadAllText(AgentsMd));
     }
 

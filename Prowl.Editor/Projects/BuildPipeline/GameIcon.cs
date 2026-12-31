@@ -88,7 +88,7 @@ public static class GameIcon
         }
 
         using Stream stream = EditorApplication.GetEmbeddedResource("prowl-icon.png")
-            ?? throw new InvalidOperationException("The Prowl logo is missing from the editor.");
+            ?? throw new InvalidOperationException("The Prowler logo is missing from the editor.");
         return Aperture.Image.Load(stream, new DecodeOptions { ColorSpace = ColorSpace.Srgb });
     }
 

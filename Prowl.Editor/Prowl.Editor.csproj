@@ -9,6 +9,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Version>1.0</Version>
+    <Product>Prowler</Product>
+    <AssemblyTitle>Prowler Editor</AssemblyTitle>
     <NoWarn>8600;8601;8618;8602;8603;8604;8625</NoWarn>
     <ApplicationIcon>prowl.ico</ApplicationIcon>
 

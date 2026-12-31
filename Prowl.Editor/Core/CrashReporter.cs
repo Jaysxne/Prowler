@@ -73,7 +73,7 @@ public static class CrashReporter
     private static string Compose(string what, Exception? exception)
     {
         var sb = new StringBuilder();
-        sb.AppendLine(CultureInfo.InvariantCulture, $"Prowl editor {what} at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"Prowler editor {what} at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
 
         try
         {

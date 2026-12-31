@@ -301,12 +301,12 @@ internal sealed class ProjectIntro
     private const float HoldSpeed = 252f;  // degrees a second, SpinAngle's own speed at the hold
     private const float StatusAfter = 90f; // degrees turned before saying what is loading
 
-    // The intro brand lockup: the Prowl logo to the LEFT of the PROWL wordmark, the pair centered on (cx, cy).
+    // The intro brand lockup: the Prowler logo to the LEFT of the PROWLER wordmark, the pair centered on (cx, cy).
     // The logo spins in about its vertical axis at the screen center, shrinks, then slides aside while the
     // wordmark fades in under a clearing blur that sits between the text and the logo.
     private static void DrawBrand(Prowl.Quill.Canvas canvas, float cx, float cy, float time, float spin, float fade, Scribe.FontFile? font)
     {
-        const string Word = "PROWL";
+        const string Word = "PROWLER";
         const float LetterSpacing = 10f, Gap = 8f;
 
         // Size the logo to the wordmark's height and measure the text (with its spacing) so the
@@ -318,8 +318,8 @@ internal sealed class ProjectIntro
             textW = (float)m.X;
             lockupH = (float)m.Y;
         }
-        float logoH = lockupH * 1.375f;        // logo drawn ~38% larger than the wordmark height
-        float logoW = logoH * (282f / 264f);   // logo viewBox aspect
+        float logoH = lockupH * 1.2f;          // logo drawn 20% larger than the wordmark height
+        float logoW = logoH;                   // the logo is square
         float totalW = logoW + (textW > 0f ? Gap + textW : 0f);
         float left = cx - totalW / 2f;
         float textX = left + logoW + Gap;
@@ -361,7 +361,7 @@ internal sealed class ProjectIntro
         canvas.SaveState();
         canvas.TransformBy(Prowl.Vector.Spatial.Transform2D.CreateTranslation(logoX, cy));
         canvas.TransformBy(Prowl.Vector.Spatial.Transform2D.CreateScale(scale * width, scale));
-        EditorIcons.ProwlLogo.Draw(canvas, new Rect(-logoW / 2f, -logoH / 2f, logoW / 2f, logoH / 2f), tint, 1f);
+        EditorIcons.ProwlerLogo.Draw(canvas, new Rect(-logoW / 2f, -logoH / 2f, logoW / 2f, logoH / 2f), tint, 1f);
         canvas.RestoreState();
     }
 

@@ -34,7 +34,7 @@ public static class Program
 
     // Command line help text, printed by the CLI when no verb is given or when help is requested.
     private const string Help = """
-        prowl: drive a running Prowl editor from the terminal.
+        prowl: drive a running Prowler editor from the terminal.
 
         Usage:
           prowl status                     Open project, scene and play state
@@ -59,7 +59,7 @@ public static class Program
           --json             Print the raw JSON response
           --timeout <secs>   How long a command may run (default 120)
           --no-launch        Fail instead of starting the editor when it is not running
-          --migrate          Migrate the project if it was saved with an older version of Prowl, which can't
+          --migrate          Migrate the project if it was saved with an older version of Prowler, which can't
                              open it afterwards. Without this, starting the editor on such a project fails.
                              The originals of the files that change are kept in the project's Backups folder
           --no-backup        Don't keep a backup when migrating. Needs --migrate
@@ -142,7 +142,7 @@ public static class Program
             CliLockFile? running = TryFindEditor(projectPath, null, out _);
             if (running == null)
             {
-                Console.Error.WriteLine("No running Prowl editor to close.");
+                Console.Error.WriteLine("No running Prowler editor to close.");
                 return ExitOk;
             }
             lockFile = running;
@@ -267,10 +267,10 @@ public static class Program
         if (lockFile != null) return lockFile;
 
         if (stale != null)
-            throw new CliUsageException($"The editor that wrote {stale} is no longer running. Open the project in the Prowl editor.");
+            throw new CliUsageException($"The editor that wrote {stale} is no longer running. Open the project in the Prowler editor.");
         if (projectPath != null)
-            throw new CliUsageException($"No running Prowl editor for {Path.GetFullPath(projectPath)}. Open the project in the Prowl editor.");
-        throw new CliUsageException("No running Prowl editor found from this folder or its parents. Open the project in the Prowl editor, or pass --project <path>.");
+            throw new CliUsageException($"No running Prowler editor for {Path.GetFullPath(projectPath)}. Open the project in the Prowler editor.");
+        throw new CliUsageException("No running Prowler editor found from this folder or its parents. Open the project in the Prowler editor, or pass --project <path>.");
     }
 
     /// <summary>Finds the lock file of a live editor in the project folder, or the nearest parent with one; null if there is none.</summary>
@@ -303,7 +303,7 @@ public static class Program
         string root = FindProjectRoot(options.ProjectPath, null);
         string editor = FindEditorExecutable(Environment.GetEnvironmentVariable(EditorPathVariable), AppContext.BaseDirectory);
 
-        Console.Error.WriteLine($"Starting the Prowl editor for {root}...");
+        Console.Error.WriteLine($"Starting the Prowler editor for {root}...");
         var startInfo = new ProcessStartInfo(editor)
         {
             // Shell execute detaches the editor from this console, so it outlives the CLI and ignores its Ctrl+C.
@@ -342,7 +342,7 @@ public static class Program
 
         // The editor's own reason says to open the project in the editor, which is no help here
         return exitCode == CliProtocol.NeedsMigrationExitCode
-            ? $"{root} was saved with an older version of Prowl and needs migrating. Older versions can't open it afterwards. Pass --migrate to migrate and open it, keeping the originals of the files that change in its Backups folder, or --migrate --no-backup to keep no backup."
+            ? $"{root} was saved with an older version of Prowler and needs migrating. Older versions can't open it afterwards. Pass --migrate to migrate and open it, keeping the originals of the files that change in its Backups folder, or --migrate --no-backup to keep no backup."
             : reason;
     }
 
@@ -408,8 +408,8 @@ public static class Program
         if (File.Exists(beside)) return Path.GetFullPath(beside);
 
         throw new CliUsageException(
-            $"No running Prowl editor, and no Prowl.Editor next to this CLI in {cliDirectory} to start one. " +
-            $"Open the project in the Prowl editor, or set {EditorPathVariable} to the editor's path.");
+            $"No running Prowler editor, and no Prowl.Editor next to this CLI in {cliDirectory} to start one. " +
+            $"Open the project in the Prowler editor, or set {EditorPathVariable} to the editor's path.");
     }
 
     private static IEnumerable<DirectoryInfo> Ancestors(DirectoryInfo? dir)

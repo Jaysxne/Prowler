@@ -1,9 +1,9 @@
 ---
 name: prowl-cli
-description: Drive the Prowl editor from the terminal with the prowl CLI, which starts the editor if needed and can close it. Use for building or changing scenes, creating and editing assets, writing and compiling scripts, entering play mode to test, simulating input, taking screenshots, and building the game.
+description: Drive the Prowler editor from the terminal with the prowl CLI, which starts the editor if needed and can close it. Use for building or changing scenes, creating and editing assets, writing and compiling scripts, entering play mode to test, simulating input, taking screenshots, and building the game.
 ---
 
-# Driving the Prowl editor
+# Driving the Prowler editor
 
 Run the CLI from the project root (from a subfolder use the path to it, such as `../../Library/prowl`):
 

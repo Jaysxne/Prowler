@@ -824,7 +824,7 @@ public class PreferencesPanel : DockPanel
                     paper.Box("pref_pv_logo").Width(13).Height(13).Margin(0, UnitValue.StretchOne).Rounded(radius * 0.5f)
                         .BackgroundColor(EditorTheme.Accent).IsNotInteractable();
                     paper.Box("pref_pv_name").MarginLeft(SP).IsNotInteractable()
-                        .Text("Prowl", font).TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeSmall)
+                        .Text("Prowler", font).TextColor(EditorTheme.Ink500).FontSize(EditorTheme.FontSizeSmall)
                         .Alignment(TextAlignment.MiddleLeft);
                     for (int i = 0; i < 3; i++)
                         paper.Box($"pref_pv_wdot{i}").Width(7).Height(7).Margin(0, UnitValue.StretchOne).Rounded(4)

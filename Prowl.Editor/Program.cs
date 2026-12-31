@@ -98,7 +98,7 @@ public static class Program
         (["--startup-error-file"], (args) => StartupErrorFile = args[0], 1, ""),
 
         (["--migrate"], (args) => s_migrate = true, 0,
-            "Migrates the project passed to --project, --play or --buildmode without asking, if it was saved with an older version of Prowl. " +
+            "Migrates the project passed to --project, --play or --buildmode without asking, if it was saved with an older version of Prowler. " +
             "Keeps the originals of the files that change in the Backups folder"),
 
         (["--no-backup"], (args) => s_noBackup = true, 0,
@@ -223,7 +223,7 @@ public static class Program
         if (s_xr) LoadEarly();
 
         var editor = new EditorApplication();
-        editor.Run("Prowl Editor", 1920, 1080);
+        editor.Run("Prowler Editor", 1920, 1080);
     }
 
     // Packages configure the graphics device only if they load before it opens.

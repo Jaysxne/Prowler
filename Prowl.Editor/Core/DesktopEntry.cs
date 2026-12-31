@@ -37,7 +37,7 @@ public static class DesktopEntry
                 "Type=Application\n" +
                 "Terminal=false\n" +
                 $"Exec=\"{ExecutablePath()}\"\n" +
-                "Name=Prowl Editor\n" +
+                "Name=Prowler Editor\n" +
                 $"Icon={iconPath}\n" +
                 $"StartupWMClass={AppId}\n" +
                 "Categories=Development;\n";

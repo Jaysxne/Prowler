@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 
 using Prowl.Editor.Core;
+using Prowl.Editor.GUI.Registries;
 using Prowl.Runtime;
 using Prowl.Runtime.Luau;
 
@@ -46,10 +47,19 @@ public sealed class LuauImporter : AssetImporter
     private static void Register()
     {
         EditorRegistries.RegisterFileIcon(Extension, Theming.EditorIcons.FileCode);
+        AssetTypeStyles.Register(Extension, new AssetTypeStyle { Badge = "LUAU", Color = System.Drawing.Color.FromArgb(96, 165, 250) });
         EditorAssetBackend.OnAssetMoved -= OnMoved;
         EditorAssetBackend.OnAssetMoved += OnMoved;
         Watch();
         Relink(retry: true); // Properties that name the project's C# types can only be read once it has compiled
+        EditorApplication.RunOnMainThread(ImportEarlier);
+    }
+
+    // Scripts found before this package first loaded were taken for files of no known kind.
+    private static void ImportEarlier()
+    {
+        if (EditorAssetBackend.Instance is { } assets && assets.GetAllEntries().Any(entry => IsScript(entry.Path) && entry.ImporterType != nameof(LuauImporter)))
+            assets.Refresh();
     }
 
     /// <summary>Follows changes in the open project's scripts.</summary>
@@ -81,7 +91,7 @@ public sealed class LuauImporter : AssetImporter
         s_relinking = true;
         try
         {
-            foreach (AssetEntry entry in assets.GetAllEntries().Where(entry => IsScript(entry.Path)).ToArray())
+            foreach (AssetEntry entry in assets.GetAllEntries().Where(entry => IsScript(entry.Path) && entry.ImporterType == nameof(LuauImporter)).ToArray())
             {
                 if (AssetDatabase.Load<LuauScriptAsset>(entry.Guid) is not { } script) continue;
                 Dictionary<string, Guid> now = LuauScriptAsset.RequiredNames(script.Source).Select(name => (Name: name, Guid: Resolve(entry.Path, name)))

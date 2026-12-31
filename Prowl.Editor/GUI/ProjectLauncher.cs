@@ -171,12 +171,12 @@ public static class ProjectLauncher
 
         using (p.Row("pl_header").Height(64).Padding(26, 0).Enter())
         {
-            using (p.Box("pl_logo").Width(60).Height(60).Margin(0, UnitValue.StretchOne).Enter())
-                p.Draw((vg, r) => EditorIcons.ProwlLogo.Draw(vg, r, EditorTheme.Ink500, 1f));
+            using (p.Box("pl_logo").Width(46).Height(46).Margin(0, UnitValue.StretchOne).Enter())
+                p.Draw((vg, r) => EditorIcons.ProwlerLogo.Draw(vg, r, EditorTheme.Ink500, 1f));
 
             // Wordmark scaled up to fill the header height (version line removed), vertically centered.
             p.Box("pl_prowl").Width(UnitValue.Auto).Height(UnitValue.Auto).Margin(13, 0, UnitValue.StretchOne, UnitValue.StretchOne)
-                .Text("PROWL", EditorTheme.FontLogo ?? display).FontSize(30f * TS).LetterSpacing(6f).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft);
+                .Text("PROWLER", EditorTheme.FontLogo ?? display).FontSize(30f * TS).LetterSpacing(6f).TextColor(EditorTheme.Ink500).Alignment(TextAlignment.MiddleLeft);
 
             p.Box("pl_hspacer");
 

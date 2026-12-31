@@ -65,7 +65,7 @@ internal sealed class StartupProject
 
         if (project.IsFromNewerEngine)
         {
-            startup.Fail(StartupProjectState.FromNewerVersion, $"'{project.Name}' was saved with a newer version of Prowl ({project.Version}) than this editor ({Project.CurrentVersion}). Update the editor to open it.");
+            startup.Fail(StartupProjectState.FromNewerVersion, $"'{project.Name}' was saved with a newer version of Prowler ({project.Version}) than this editor ({Project.CurrentVersion}). Update the editor to open it.");
             return startup;
         }
 
