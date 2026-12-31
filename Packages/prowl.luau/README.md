@@ -71,6 +71,26 @@ be written out as text, so that builds know to include the file. `_G` is shared 
 A saved script changes in the running game, and keeps what is on `self`. A mistake in it leaves the last good version
 running. After C# recompiles, scripts start over instead.
 
+## Type checking
+
+The editor checks scripts with Luau's own type solver, and knows the types of the engine and of the project's public C#. It
+runs when a script or the C# changes, and warns in the Console and on the Luau Script components that use it:
+
+```
+Player.luau:12: Transform has no Rotat. Did you mean Rotate?
+```
+
+A warning never stops a script from running. By default only clear mistakes are shown, such as a name that doesn't exist
+or a value of the wrong type. The first line of a script can change that:
+
+- `--!strict` shows everything the solver finds, such as a component that could be nil.
+- `--!nonstrict` uses Luau's more forgiving mode.
+- `--!nocheck` turns checking off.
+
+Luau's type annotations work too, with the engine's types: `local function aim(target: GameObject, speed: number)`. What
+`self` has is worked out from `Properties` and from what the script sets on it, so put a field that only other scripts set
+in `Properties`.
+
 ## From C#
 
 ```csharp

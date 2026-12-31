@@ -1,10 +1,12 @@
 // This file is part of the Prowl Game Engine
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
+using System;
 using System.Linq;
 
 using Prowl.Editor.Core;
 using Prowl.Editor.GUI;
+using Prowl.Editor.Luau;
 using Prowl.OrigamiUI;
 using Prowl.PaperUI;
 using Prowl.Runtime;
@@ -30,6 +32,7 @@ public sealed class LuauScriptEditor : CustomEditor
 
         string problem = asset.Error.Length > 0 ? asset.Error : asset.PropertyError;
         if (problem.Length > 0) Origami.Label(paper, $"{id}_error", problem).Warning().Show();
+        else ShowMistakes(paper, id, asset);
 
         foreach (LuauProperty property in asset.Properties)
         {
@@ -51,5 +54,15 @@ public sealed class LuauScriptEditor : CustomEditor
             Undo.RecordObject(script, "Reset Properties");
             foreach (LuauProperty property in asset.Properties) script.Reset(property.Name);
         }).Show();
+    }
+
+    private static void ShowMistakes(Paper paper, string id, LuauScriptAsset asset)
+    {
+        const int Shown = 5;
+        if (EditorAssetBackend.Instance?.GuidToPath(asset.AssetID) is not { } path) return;
+        LuauDiagnostic[] mistakes = [.. LuauProblems.In(path)];
+        for (int i = 0; i < Math.Min(mistakes.Length, Shown); i++)
+            Origami.Label(paper, $"{id}_mistake{i}", $"Line {mistakes[i].Line}: {mistakes[i].Message}").Warning().Show();
+        if (mistakes.Length > Shown) Origami.Label(paper, $"{id}_mistakes", $"{mistakes.Length - Shown} more in the Console").Warning().Show();
     }
 }

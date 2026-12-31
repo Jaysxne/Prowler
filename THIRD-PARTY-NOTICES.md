@@ -177,7 +177,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Luau and Lua
 
-Luau scripting (`prowl_luau` native library, prowl.luau). https://github.com/luau-lang/luau
+Luau scripting (`prowl_luau` and `prowl_luau_analysis` native libraries, prowl.luau). https://github.com/luau-lang/luau
 
 ```text
 MIT License

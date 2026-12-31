@@ -10,5 +10,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Prowl.Editor.Test" />
   </ItemGroup>
+  <!-- For the tests, which run the package from here. A project finds it as one of the package's plugins. -->
+  <ItemGroup>
+    <None Include="../Editor/Plugins/runtimes/**/native/*" Exclude="../Editor/Plugins/**/*.meta" Link="runtimes/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
   <Import Project="../../Prowl.Package.targets" />
 </Project>

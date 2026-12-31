@@ -8,6 +8,7 @@ using System.Linq;
 
 using Prowl.Editor.Core;
 using Prowl.Editor.GUI.Registries;
+using Prowl.Editor.Luau;
 using Prowl.Runtime;
 using Prowl.Runtime.Luau;
 
@@ -53,6 +54,7 @@ public sealed class LuauImporter : AssetImporter
         Watch();
         Relink(retry: true); // Properties that name the project's C# types can only be read once it has compiled
         EditorApplication.RunOnMainThread(ImportEarlier);
+        LuauProblems.Request();
     }
 
     // Scripts found before this package first loaded were taken for files of no known kind.
@@ -76,10 +78,15 @@ public sealed class LuauImporter : AssetImporter
 
     private static void OnChanged(string[] paths)
     {
-        if (paths.Any(IsScript)) Relink();
+        if (!paths.Any(IsScript)) return;
+        Relink();
+        LuauProblems.Request();
     }
 
     private static bool IsScript(string path) => path.EndsWith(Extension, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether an asset is a script this has imported.</summary>
+    internal static bool IsImported(AssetEntry entry) => IsScript(entry.Path) && entry.ImporterType == nameof(LuauImporter);
 
     private static bool s_relinking;
 
@@ -91,7 +98,7 @@ public sealed class LuauImporter : AssetImporter
         s_relinking = true;
         try
         {
-            foreach (AssetEntry entry in assets.GetAllEntries().Where(entry => IsScript(entry.Path) && entry.ImporterType == nameof(LuauImporter)).ToArray())
+            foreach (AssetEntry entry in assets.GetAllEntries().Where(IsImported).ToArray())
             {
                 if (AssetDatabase.Load<LuauScriptAsset>(entry.Guid) is not { } script) continue;
                 Dictionary<string, Guid> now = LuauScriptAsset.RequiredNames(script.Source).Select(name => (Name: name, Guid: Resolve(entry.Path, name)))

@@ -4,6 +4,7 @@
 using System.Reflection;
 
 using Prowl.Editor.Importers;
+using Prowl.Editor.Luau;
 using Prowl.Editor.Packages;
 using Prowl.Editor.Projects.Scripting;
 using Prowl.Runtime;
@@ -51,7 +52,7 @@ public class LuauEditorTests : EditorTestHarness
     private void InstallPackage()
     {
         string from = Path.Combine(RepoPaths.Root, "Packages", "prowl.luau"), to = Path.Combine(Project.PackagesPath, "prowl.luau");
-        foreach (string folder in (string[])["Runtime", "Plugins"])
+        foreach (string folder in (string[])["Runtime", "Editor", "Plugins"])
             PackageFiles.CopyDirectory(Path.Combine(from, folder), Path.Combine(to, folder), cancel: TestContext.Current.CancellationToken);
         File.Copy(Path.Combine(from, "package.json"), Path.Combine(to, "package.json"));
         Assets.Refresh();
@@ -229,6 +230,8 @@ public class LuauEditorTests : EditorTestHarness
             Assert.True(result.Success, result.Errors);
         }
 
+        // The editor has this before any reload. Set up during one, it would lose the logs it listens to, and fail later tests.
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(CliServer).TypeHandle);
         Compile(1);
         Func<IEnumerable<Assembly>> source = RuntimeUtils.AssemblySource;
         try
@@ -251,6 +254,7 @@ public class LuauEditorTests : EditorTestHarness
                 Tick(scene);
                 Tick(scene);
                 Assert.Equal((1d, 2d), (Get(script, "score"), Get(script, "ticks")));
+                Assert.Contains("Value: () -> number", new LuauDefinitions().Text);
 
                 Compile(2);
                 Assert.True((bool)typeof(ScriptAssemblyManager).GetMethod("TryHotReload", Statics)!.Invoke(null, [Project])!);
@@ -298,7 +302,116 @@ public class LuauEditorTests : EditorTestHarness
         script.Set("times", 3d);
         scene.Add(go);
         string output = RunBuild(CreateSceneAsset(scene, "Main.scene"));
-        try { Assert.Contains("LUAU_RAN 3 from C# 1, 2, 3", RunPlayerHeadless(output, frames: 10)); }
+        try
+        {
+            Assert.Contains("LUAU_RAN 3 from C# 1, 2, 3", RunPlayerHeadless(output, frames: 10));
+            Assert.NotEmpty(Directory.GetFiles(output, "*prowl_luau*", SearchOption.AllDirectories));
+            Assert.Empty(Directory.GetFiles(output, "*prowl_luau_analysis*", SearchOption.AllDirectories)); // Only for the editor
+        }
         finally { TryDeleteDir(output); }
     }
+
+    #region Type checking
+
+    private string[] Mistakes(string source)
+    {
+        Write("Checked.luau", source);
+        return [.. LuauProblems.CheckNow().Where(found => found.Path.EndsWith("Checked.luau", StringComparison.Ordinal)).Select(found => $"{found.Line}: {found.Message}")];
+    }
+
+    [Fact]
+    public void Checker_FindsNothingWrongWithWorkingScripts()
+    {
+        Assert.Empty(Mistakes("""
+            local Player = {}
+            Player.Properties = { speed = 90, tint = Color.new(1, 0, 0, 1), target = GameObject }
+            shots = 0
+
+            local function aim(player) player.aimed = true end
+
+            function Player:Start()
+                self.angle = 0
+                self.seen = {}
+                aim(self)
+                task.wait(1)
+                print(self.GameObject.Name, self.tint.R, self.aimed)
+                local body = self:GetComponent(Rigidbody3D)
+                if body then body.Mass = 3 end
+                local light = self.GameObject:AddComponent(PointLight)
+                light.Intensity = 2
+                light.Color = Color.new(1, 1, 1, 1)
+                for i, child in self.GameObject:GetComponentsInChildren(MeshRenderer) do
+                    child.Enabled = false
+                    self.seen[i] = child
+                end
+            end
+
+            function Player:Update(dt)
+                self.angle += self.speed * dt
+                self.Transform.LocalEulerAngles = Float3.new(0, self.angle, 0)
+                self.Transform.Position += self.Transform.Forward * self.speed * dt
+                if Input.GetKeyDown(KeyCode.Space) or Input.GetKeyDown("Return") then
+                    shots += 1
+                    self:Fire(2 * Float3.UnitY)
+                end
+                print(Float3.Distance(self.Transform.Position, self.target.Transform.Position), Maths.Min(1, 2) + 1)
+            end
+
+            function Player:Fire(direction)
+                self.last = direction
+                if self.last then self.GameObject:Dispose() end
+            end
+
+            function Player:OnCollisionBegin(collision) print(collision) end
+
+            return Player
+            """));
+    }
+
+    [Theory]
+    [InlineData("self.Transfrom.Position = Float3.Zero", "Checked has no Transfrom. Did you mean Transform?")]
+    [InlineData("self.Transform.Position = 5", "Expected this to be Float3, but got number")]
+    [InlineData("self.Transform = nil", "Checked.Transform can't be set")]
+    [InlineData("self.Transform:Rotat()", "Transform has no Rotat. Did you mean Rotate?")]
+    [InlineData("print(self.sped)", "Checked has no sped. Did you mean speed?")]
+    [InlineData("self.GameObject:AddComponent(PointLight).Intesity = 3", "PointLight has no Intesity. Did you mean Intensity?")]
+    [InlineData("Input.GetKeyDown(KeyCode.Spce)", "KeyCode has no Spce. Did you mean Space?")]
+    [InlineData("dt.Foo()", "number")]
+    [InlineData("Inptu.GetKeyDown('Space')", "There is nothing called Inptu")]
+    [InlineData("local x = self.Transform.Position + 'a'", "Float3 and string")]
+    public void Checker_FindsMistakes(string line, string message)
+    {
+        string mistake = Assert.Single(Mistakes($"local Checked = {{}}\nChecked.Properties = {{ speed = 1 }}\nfunction Checked:Update(dt)\n\t{line}\nend\nreturn Checked"));
+        Assert.StartsWith("4: ", mistake);
+        Assert.Contains(message, mistake);
+    }
+
+    [Fact]
+    public void Checker_ReportsLessCertainMistakesWhenAsked()
+    {
+        const string Source = "local Checked = {}\nfunction Checked:Start()\n\tself:GetComponent(Rigidbody3D).Mass = 2\nend\nreturn Checked";
+        Assert.Empty(Mistakes(Source));
+        Assert.Contains("could be nil", Assert.Single(Mistakes("--!strict\n" + Source)));
+        Assert.Empty(Mistakes("--!nocheck\nnothing.at.all()"));
+    }
+
+    [Fact]
+    public void Checker_FollowsRequires()
+    {
+        Write("Lib/Words.luau", "local Words = {}\nfunction Words.twice(text: string): string return text .. text end\nreturn Words");
+        string[] mistakes = Mistakes("local Words = require('Lib/Words')\nWords.twice(5)\nWords.thrice('a')\nrequire('Lib/Wrods')");
+        Assert.Equal(3, mistakes.Length);
+        Assert.Contains("string, but got number", mistakes[0]);
+        Assert.Contains("thrice", mistakes[1]);
+        Assert.Contains("There is no script at Lib/Wrods", mistakes[2]);
+    }
+
+    [Fact]
+    public void Checker_LeavesWrittenMistakesToTheImport()
+    {
+        Assert.Empty(Mistakes("local = 5"));
+        Assert.Single(_errors);
+    }
+
+    #endregion
 }

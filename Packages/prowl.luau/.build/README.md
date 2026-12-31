@@ -4,6 +4,9 @@ The libraries in `Plugins/runtimes/<rid>/native/` are [Luau](https://github.com/
 `9e2984fd0334414a2ef62ceede0c06dab7574d55`), unmodified, with `native/prowl_luau.cpp` over it. That file gives C# a small
 interface in which no Luau error or C++ exception crosses into .NET.
 
+Those in `Editor/Plugins/runtimes/<rid>/native/` are Luau's type checker with `native/prowl_luau_analysis.cpp` over it. Only
+the editor loads them, and they aren't put in built games.
+
 ## Updating
 
 1. Check out the Luau release you want.
@@ -18,7 +21,9 @@ interface in which no Luau error or C++ exception crosses into .NET.
 
    ```
    dotnet test --project Prowl.Runtime.Test/Prowl.Runtime.Test.csproj --filter-class Prowl.Runtime.Test.LuauTests
+   dotnet test --project Prowl.Editor.Test/Prowl.Editor.Test.csproj --filter-class Prowl.Editor.Test.LuauEditorTests
    ```
 
-`prowl_luau.cpp` and `Runtime/Native/LuauNative.cs` have to change together, for every platform. A mismatch corrupts memory
+`prowl_luau.cpp` and `Runtime/Native/LuauNative.cs` have to change together, for every platform, and so do
+`prowl_luau_analysis.cpp` and `Editor/Native/LuauAnalysisNative.cs`. A mismatch corrupts memory
 rather than giving a clear error.

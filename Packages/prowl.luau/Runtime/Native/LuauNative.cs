@@ -3,6 +3,7 @@
 
 using System;
 using System.IO;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -88,20 +89,22 @@ internal static unsafe class LuauNative
 #pragma warning disable CA2255 // Runs once as the assembly loads, which is the point.
     [ModuleInitializer]
 #pragma warning restore CA2255
-    internal static void Install()
+    internal static void Install() => Install(typeof(LuauNative).Assembly, Library);
+
+    /// <summary>
+    /// Finds an assembly's native library in the runtimes folder beside an app built without a runtime identifier, which
+    /// nothing else probes. Anywhere else the host's own resolvers take over.
+    /// </summary>
+    internal static void Install(Assembly owner, string library)
     {
-        try { NativeLibrary.SetDllImportResolver(typeof(LuauNative).Assembly, Resolve); }
+        try { NativeLibrary.SetDllImportResolver(owner, (name, _, _) => name == library ? Resolve(library) : IntPtr.Zero); }
         catch (InvalidOperationException) { }
     }
 
-    // Finds the library in the runtimes folder beside an app built without a runtime identifier, which nothing else
-    // probes. Anywhere else it declines and the host's own resolvers take over.
-    private static IntPtr Resolve(string libraryName, System.Reflection.Assembly assembly, DllImportSearchPath? searchPath)
+    private static IntPtr Resolve(string library)
     {
-        if (libraryName != Library) return IntPtr.Zero;
-
-        (string os, string file) = OperatingSystem.IsWindows() ? ("win", "prowl_luau.dll")
-            : OperatingSystem.IsMacOS() ? ("osx", "libprowl_luau.dylib") : ("linux", "libprowl_luau.so");
+        (string os, string file) = OperatingSystem.IsWindows() ? ("win", $"{library}.dll")
+            : OperatingSystem.IsMacOS() ? ("osx", $"lib{library}.dylib") : ("linux", $"lib{library}.so");
         string rid = $"{os}-{RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}";
         string path = Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", file);
         return File.Exists(path) && NativeLibrary.TryLoad(path, out IntPtr handle) ? handle : IntPtr.Zero;

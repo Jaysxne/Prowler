@@ -36,7 +36,11 @@ public static class LuauTypes
     /// <summary>The type a script means by a name, with or without its namespace, or null if there is none.</summary>
     public static Type? Find(string name) => s_index[LoadedAssemblies()].GetValueOrDefault(name);
 
-    private static int LoadedAssemblies()
+    /// <summary>Every type scripts can name, by its full name and, unless another took it, its short one.</summary>
+    internal static IReadOnlyDictionary<string, Type> All() => s_index[LoadedAssemblies()];
+
+    /// <summary>Stands for the set of assemblies there are, to tell when it has changed.</summary>
+    internal static int LoadedAssemblies()
     {
         var hash = new HashCode();
         foreach (Assembly assembly in RuntimeUtils.AssemblySource()) hash.Add(RuntimeHelpers.GetHashCode(assembly));
@@ -53,7 +57,7 @@ public static class LuauTypes
     private static bool IsScriptable(Assembly assembly)
         => !assembly.IsDynamic && (assembly.GetName().GetPublicKeyToken() is null or { Length: 0 } || UsesEngine(assembly));
 
-    private static bool UsesEngine(Assembly assembly)
+    internal static bool UsesEngine(Assembly assembly)
     {
         AssemblyName runtime = typeof(GameObject).Assembly.GetName();
         if (assembly.GetName().Name == runtime.Name) return true;
