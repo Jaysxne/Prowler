@@ -1,0 +1,10 @@
+{
+  "name": "prowl.luau",
+  "displayName": "Luau",
+  "description": "Luau scripting beside C#: .luau scripts on objects, the engine's API, tasks, modules and live reload.",
+  "license": "MIT",
+  "dependencies": {},
+  "prowl": {
+    "kind": "runtime"
+  }
+}

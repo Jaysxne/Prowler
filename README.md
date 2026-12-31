@@ -49,6 +49,7 @@ Prowl is currently in **1.0 Preview 5**, which brings a new Vulkan renderer, ani
     - Cross-Platform! Windows, Linux & Mac, for both the Editor and exported builds with Andriod under development!
     - Unity-like Editor & Scripting API
     - C# Scripting with .NET 11, compiled in process with Roslyn
+    - [Luau scripting](Packages/prowl.luau/README.md) beside C#, with live reload
     - GameObject & Component Architecture
     - **Prowl.Runtime works fully standalone from the Editor** - reference it directly and ship a game with zero Editor dependency
     - Custom Immediate Mode UI ([Paper](Anthology/Paper)), Editor built on top of [Origami](Anthology/Origami)
