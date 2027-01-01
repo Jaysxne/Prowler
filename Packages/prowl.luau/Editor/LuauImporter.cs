@@ -20,7 +20,7 @@ public sealed class LuauImporter : AssetImporter
 {
     public const string Extension = ".luau";
 
-    public override int Version => 1;
+    public override int Version => 2;
 
     public override bool Import(ImportContext ctx)
     {

@@ -58,6 +58,32 @@ public class EditorPackageHostTests : EditorTestHarness
     private static void WaitUntilTheMainThreadIsAskedFor()
         => Assert.True(WaitFor(() => MainThreadContext.Current!.PendingCount > 0, pump: false), "Nothing asked for the main thread.");
 
+    /// <summary>A newer package is offered as the project opens, without opening the Package Manager.</summary>
+    [Fact]
+    public void OpeningAProject_OffersToReplaceAnOlderCopy()
+    {
+        string bundle = Path.Combine(Project.TempPath, "bundle"), copy = Path.Combine(Project.PackagesPath, "prowl.copied");
+        var index = new BundleIndex { Engine = BundledPackages.EngineVersion };
+        index.Packages.Add(new BundleEntry { Name = "prowl.copied", Version = BundledPackages.EngineVersion + ".1", Archive = "copied.zip", NewProjects = false });
+        Directory.CreateDirectory(bundle);
+        Directory.CreateDirectory(copy);
+        File.WriteAllText(Path.Combine(bundle, BundleIndex.FileName), IndexJson.Write(index));
+        File.WriteAllText(Path.Combine(copy, "package.json"), """{ "name": "prowl.copied" }""");
+        BundledPackages.Use(BundledPackages.Load(bundle));
+        int open = Modal.Count;
+        try
+        {
+            EditorPackageHost.AttachTo(Project);
+            bool offered = WaitFor(() => { EditorPackageHost.Tick(); return Modal.Count > open; }, pump: true);
+            Assert.True(offered);
+        }
+        finally
+        {
+            while (Modal.Count > open) Modal.Pop();
+            BundledPackages.Use(null);
+        }
+    }
+
     // Starts installing a package, returning once it waits for the main thread to import the files.
     private PackageOperation InstallUntilImport()
     {

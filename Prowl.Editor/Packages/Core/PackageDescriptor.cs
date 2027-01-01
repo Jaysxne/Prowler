@@ -24,6 +24,8 @@ public sealed partial class PackageDescriptor
     public string Name = "";
     public string DisplayName = "";
     public string Version = "";
+    /// <summary>"hotfix": the version of one of Prowl's packages fixed since its engine version, in a copy of its source.</summary>
+    public string Hotfix = "";
     public string Description = "";
     public string Author = "";
     public string License = "";
@@ -124,6 +126,7 @@ public sealed partial class PackageDescriptor
             Name = String(obj, "name"),
             DisplayName = String(obj, "displayName"),
             Version = String(obj, "version"),
+            Hotfix = String(obj, "hotfix"),
             Description = String(obj, "description"),
             License = String(obj, "license"),
             DocumentationUrl = String(obj, "documentationUrl"),

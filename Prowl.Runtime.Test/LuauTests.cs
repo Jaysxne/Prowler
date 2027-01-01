@@ -342,6 +342,96 @@ public class LuauTests : RuntimeTestBase
         Assert.Equal(1d, b.Get("speed"));
     }
 
+    private const string Lists = """
+        Test.Properties = { enemies = { GameObject }, lamps = { PointLight }, plain = { Color }, many = { GameObject, GameObject }, named = { item = GameObject } }
+        function Test:Start()
+            local names = {}
+            for _, enemy in self.enemies do table.insert(names, enemy.Name) end
+            LuauProbe.Note(`{#self.enemies}:{table.concat(names, ",")} {#self.lamps} {#self.plain} {#self.many}`)
+        end
+        function Test:Drop() table.remove(self.enemies, 1) end
+        """;
+
+    [Fact]
+    public void ListProperties_AreReadWithTheirType()
+    {
+        LuauScriptAsset asset = Asset(Lists);
+        Assert.Equal("", asset.Error + asset.PropertyError);
+        Assert.Equal([("enemies", typeof(List<GameObject>)), ("lamps", typeof(List<PointLight>))], asset.Properties.Select(p => (p.Name, p.Type)));
+        Assert.All(asset.Properties, p => Assert.True(p.IsList && !p.IsReference && p.Default == null));
+    }
+
+    [Fact]
+    public void ListProperties_ReachTheScriptAsATable()
+    {
+        GameObject one = CreateGameObject("One"), two = CreateGameObject("Two"), gone = CreateGameObject("Gone");
+        gone.Dispose();
+        (_, LuauScript script, _) = Run(Lists, script => script.Set("enemies", new GameObject?[] { one, null, gone, two }));
+        Assert.Empty(_errors);
+        Assert.Equal(["2:One,Two 0 1 2"], LuauProbe.Log);
+
+        // The inspector keeps the places nothing is picked for, until the script changes the list.
+        LuauProperty enemies = script.Script!.Properties[0];
+        Assert.Equal([one, null, null, two], script.GetList(enemies).Cast<GameObject?>());
+        script.Call("Drop");
+        Assert.Equal([two], script.GetList(enemies).Cast<GameObject?>());
+
+        script.Set("enemies", new List<GameObject> { one });
+        Assert.Same(one, ((LuauTable)script.Get("enemies")!)[1]);
+        script.Reset("enemies");
+        Assert.Equal(0, ((LuauTable)script.Get("enemies")!).Length);
+    }
+
+    [Fact]
+    public void ListProperties_StartEmpty_ForEachObject()
+    {
+        LuauScriptAsset asset = Asset("Test.Properties = { all = { GameObject } }\nfunction Test:Start() table.insert(self.all, self.GameObject) LuauProbe.Note(tostring(#self.all)) end");
+        Scene scene = CreateScene(enable: true);
+        for (int i = 0; i < 2; i++)
+        {
+            GameObject go = CreateGameObject();
+            go.AddComponent<LuauScript>().Script = asset;
+            scene.Add(go);
+        }
+        Tick(scene);
+        Assert.Empty(_errors);
+        Assert.Equal(["1", "1"], LuauProbe.Log);
+    }
+
+    [Fact]
+    public void ListProperties_IgnoreWhatTheScriptNoLongerWants()
+    {
+        GameObject one = CreateGameObject("One");
+        const string Note = "\nfunction Test:Start() LuauProbe.Note(`{type(self.one)} {type(self.many)} {#self.lamps}`) end";
+        (_, LuauScript script, _) = Run("Test.Properties = { one = GameObject, many = { GameObject }, lamps = { PointLight } }" + Note, script =>
+        {
+            script.Set("one", new[] { one });
+            script.Set("many", one);
+            script.Set("lamps", new[] { one });
+        });
+        Assert.Empty(_errors);
+        Assert.Equal(["nil table 0"], LuauProbe.Log);
+    }
+
+    [Fact]
+    public void ListProperties_SurviveSerialization()
+    {
+        GameObject root = CreateGameObject("Root"), child = CreateGameObject("Child");
+        child.SetParent(root);
+        LuauScript script = root.AddComponent<LuauScript>();
+        script.Script = Asset(Lists);
+        script.Set("enemies", new[] { child, null, root });
+
+        Scene scene = CreateScene();
+        scene.Add(root);
+        GameObject copy = GameObject.Instantiate(root)!;
+        Assert.Equal([copy.Children.Single(), null, copy], ((List<GameObject>)copy.GetComponent<LuauScript>()!.Get("enemies")!).Cast<GameObject?>());
+        copy.Dispose();
+
+        var asset = Serializer.Deserialize<LuauScriptAsset>(EchoObject.ReadFromString(Serializer.Serialize(typeof(object), script.Script)!.WriteToString()));
+        Assert.Equal(typeof(List<GameObject>), asset!.Properties[0].Type);
+    }
+
     [Fact]
     public void Properties_SurviveSerialization()
     {
@@ -472,7 +562,7 @@ public class LuauTests : RuntimeTestBase
         int start = readme.IndexOf("```lua\n", StringComparison.Ordinal) + 7;
         LuauScriptAsset asset = LuauScriptAsset.FromSource("Spinner", readme[start..readme.IndexOf("```", start, StringComparison.Ordinal)]);
         Assert.Equal("", asset.Error + asset.PropertyError);
-        Assert.Equal(["speed", "color", "target"], asset.Properties.Select(p => p.Name));
+        Assert.Equal(["speed", "color", "target", "enemies"], asset.Properties.Select(p => p.Name));
 
         Scene scene = CreateScene(enable: true);
         GameObject go = CreateGameObject();

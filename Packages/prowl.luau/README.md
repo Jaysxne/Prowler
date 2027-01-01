@@ -12,11 +12,13 @@ Create one with **Create > Luau Script**, then add a Luau Script component and d
 ```lua
 local Spinner = {}
 
--- Shown in the inspector, and set per object. A type on its own is an empty reference to one.
+-- Shown in the inspector, and set per object. A type on its own is an empty reference to one, and a type in braces a
+-- list of them.
 Spinner.Properties = {
 	speed = 90,
 	color = Color.new(1, 0, 0, 1),
 	target = GameObject,
+	enemies = { GameObject },
 }
 
 function Spinner:Start()
@@ -46,6 +48,9 @@ A script returns a table, and every object it is on gets its own `self`. `self.G
 
 Prowl calls `OnEnable`, `Start`, `Update(dt)`, `LateUpdate(dt)`, `FixedUpdate(dt)`, `OnDisable`, `OnDispose`,
 `DrawGizmos`, `OnGui`, `OnCollisionBegin/Stay/End`, `OnTriggerEnter/Stay/Exit` and `OnCharacterEnter/Stay/Exit`.
+
+A list is an ordinary table on `self`, empty until objects are picked: `for _, enemy in self.enemies do`. Places left empty
+in the inspector are skipped. From C#, set one with any array or list: `script.Set("enemies", new[] { a, b })`.
 
 ## Using the engine
 

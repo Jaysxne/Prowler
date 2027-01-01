@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections;
 using System.Linq;
 
 using Prowl.Editor.Core;
@@ -39,11 +40,13 @@ public sealed class LuauScriptEditor : CustomEditor
             if (property.Type is not { } type) continue;
 
             // While it runs, a script can put anything in a field, whatever its property started as.
-            object? value = script.Get(property.Name);
+            object? value = property.IsList ? script.GetList(property) : script.Get(property.Name);
             if (value != null && !type.IsInstanceOfType(value)) value = property.Default;
+            int count = (value as IList)?.Count ?? 0;
             PropertyGridUtils.DrawField(paper, $"{id}_{property.Name}", PropertyGridUtils.NicifyName(property.Name), type, value, changed =>
             {
                 Undo.RecordObject(script, $"Change {property.Name}");
+                if (property.IsList) LeaveAddedEmpty(changed, count);
                 script.Set(property.Name, changed);
             });
         }
@@ -54,6 +57,14 @@ public sealed class LuauScriptEditor : CustomEditor
             Undo.RecordObject(script, "Reset Properties");
             foreach (LuauProperty property in asset.Properties) script.Reset(property.Name);
         }).Show();
+    }
+
+    // The list control fills a place it adds with a new object, which would belong to no scene and be no asset.
+    internal static void LeaveAddedEmpty(object? changed, int before)
+    {
+        if (changed is not IList list || list.Count <= before) return;
+        if (list[^1] is EngineObject added) added.Dispose();
+        list[^1] = null;
     }
 
     private static void ShowMistakes(Paper paper, string id, LuauScriptAsset asset)

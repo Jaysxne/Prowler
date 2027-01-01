@@ -712,6 +712,14 @@ public sealed class PackageManager : IDisposable
         catch (PackageException) { return null; }
     }
 
+    /// <summary>Replaces the project's own copy of a package with the one this editor carries, whose updates it then gets. The copy is kept aside.</summary>
+    public PackageOperation ReplaceCopy(string name)
+    {
+        if (Find(name) is not { Source: PackageSource.Local } package || BundledPackages.Current?.Find(name) == null)
+            return Failed($"Update {name}", name, $"'{name}' is not a copy of a package this editor carries.");
+        return Enqueue($"Update {package.Title}", package.Name, (op, cancel) => InstallAsync(op, package.Name, ProwlSource.Prefix + package.Name.ToLowerInvariant(), null, writeManifest: true, cancel, fresh: true));
+    }
+
     /// <summary>Moves to a newer version. One of Prowl's that follows a range goes on following it, rather than being pinned.</summary>
     public PackageOperation Update(string name, string version, bool overwriteChanges = false)
         => Find(name) is { SourceScheme: "prowl", Pin: null }

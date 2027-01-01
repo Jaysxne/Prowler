@@ -208,7 +208,7 @@ public class ProwlPackageDefaultsTests : EditorTestHarness, IClassFixture<ProwlP
         manager = PackageManager.Attach(project, new TestPackageHost(), _temp["cache"]);
         PackageTestBed.Run(manager.RestoreOnOpen()!);
 
-        Assert.All(manager.Packages.Where(p => p.SourceScheme == "prowl"), p => Assert.Equal((FolderState.Ok, _bundle.Engine), (p.State, p.Resolved)));
+        Assert.All(manager.Packages.Where(p => p.SourceScheme == "prowl"), p => Assert.Equal((FolderState.Ok, _bundle.Find(p.Name)!.Version.Split('+')[0]), (p.State, p.Resolved)));
     }
 
     [Fact]
@@ -292,6 +292,89 @@ public class ProwlPackageDefaultsTests : EditorTestHarness, IClassFixture<ProwlP
         Assert.Equal(2, manager.Packages.Count);
         var listed = ProjectManifest.Load(Path.Combine(project.PackagesPath, "manifest.json")).Dependencies;
         Assert.Equal(bothListed, listed.ContainsKey("prowl.b"));
+    }
+
+    // As a project has it after removing the default and adding the repository's folder from disk.
+    private string CopyIntoProject(Project project, PackageManager manager, string name, Func<string, string> edit)
+    {
+        string folder = Path.Combine(project.PackagesPath, name), json = Path.Combine(folder, "package.json");
+        PackageFiles.CopyDirectory(_repo.Packages().Single(p => p.Info.Name == name).Folder, folder, cancel: TestContext.Current.CancellationToken);
+        File.WriteAllText(json, edit(File.ReadAllText(json)));
+        string manifestPath = Path.Combine(project.PackagesPath, "manifest.json");
+        ProjectManifest manifest = ProjectManifest.Load(manifestPath);
+        manifest.Dependencies.Clear();
+        manifest.RemovedDefaults.Add(name);
+        manifest.Save(manifestPath);
+        manager.Reload();
+        Assert.Equal((PackageSource.Local, FolderState.Local), (manager.Find(name)!.Source, manager.Find(name)!.State));
+        return folder;
+    }
+
+    private static string WithoutHotfix(string json) => System.Text.RegularExpressions.Regex.Replace(json, "\"hotfix\": \"[^\"]*\",", "");
+
+    [Fact]
+    public void OlderCopyInTheProject_IsOffered_AndReplaced()
+    {
+        (Project project, PackageManager manager) = NewProject(HttpStub.ByUrl(_ => null), only: "prowl.ocean");
+        string folder = CopyIntoProject(project, manager, "prowl.luau", WithoutHotfix);
+        File.WriteAllText(Path.Combine(folder, "Runtime", "Mine.cs"), "// mine");
+
+        var updates = new CoreUpdates(project.LibraryPath);
+        CoreUpdate update = Assert.Single(updates.Pending(manager.Packages));
+        Assert.Equal(new CoreUpdate("prowl.luau", "", _bundle.Find("prowl.luau")!.Version, ReplacesCopy: true), update);
+
+        foreach (PackageOperation operation in EditorPackageHost.Apply(manager, [update])) PackageTestBed.Run(operation);
+        InstalledPackage now = manager.Find("prowl.luau")!;
+        Assert.Equal((PackageSource.Remote, FolderState.Ok, "prowl", _bundle.Find("prowl.luau")!.Version), (now.Source, now.State, now.SourceScheme, now.Resolved));
+        Assert.False(File.Exists(Path.Combine(folder, "Runtime", "Mine.cs")));
+        Assert.Single(Directory.GetFiles(Path.Combine(project.LibraryPath, "PackageBackups"), "Mine.cs", SearchOption.AllDirectories));
+        ProjectManifest manifest = ProjectManifest.Load(Path.Combine(project.PackagesPath, "manifest.json"));
+        Assert.Contains("prowl.luau", manifest.Dependencies.Keys);
+        Assert.DoesNotContain("prowl.luau", manifest.RemovedDefaults);
+        Assert.Empty(updates.Pending(manager.Packages));
+
+        // Opening it again leaves it as it is.
+        PackageManager.Detach();
+        manager = PackageManager.Attach(project, new TestPackageHost(), _temp["cache"]);
+        Assert.Null(manager.RestoreOnOpen());
+        Assert.Equal(FolderState.Ok, manager.Find("prowl.luau")!.State);
+    }
+
+    [Theory]
+    [InlineData("prowl.luau", "", false)]
+    [InlineData("prowl.ocean", "", false)]
+    [InlineData("prowl.ocean", "\"version\": \"4.0.0\",", true)]
+    [InlineData("prowl.ocean", "\"version\": \"99.0.0\",", false)]
+    public void CopyInTheProject_IsOfferedOnlyWhatIsNewer(string name, string version, bool offered)
+    {
+        (Project project, PackageManager manager) = NewProject(HttpStub.ByUrl(_ => null), only: "prowl.ocean");
+        CopyIntoProject(project, manager, name, json => "{" + version + json[(json.IndexOf('{') + 1)..]);
+        Assert.Equal(offered ? [name] : [], new CoreUpdates(project.LibraryPath).Pending(manager.Packages).Select(u => u.Name));
+    }
+
+    [Fact]
+    public void SkippedVersion_IsNotOfferedAgain_WhenTheEditorIsBuiltAgain()
+    {
+        (Project project, PackageManager manager) = NewProject(HttpStub.ByUrl(_ => null), only: "prowl.ocean");
+        CopyIntoProject(project, manager, "prowl.luau", WithoutHotfix);
+        var updates = new CoreUpdates(project.LibraryPath);
+        CoreUpdate update = Assert.Single(updates.Pending(manager.Packages));
+        updates.Skip(update with { To = update.To.Split('+')[0] + "+dev.00000000" });
+        Assert.Empty(updates.Pending(manager.Packages));
+        updates.Skip(update with { To = "4.0.0" });
+        Assert.Single(updates.Pending(manager.Packages));
+    }
+
+    [Fact]
+    public void NewerBundledVersion_IsOffered_UnlessPinned()
+    {
+        BundledPackages.Use(Pair("4.0.0", engine: ">=1.0.0"));
+        (Project project, PackageManager manager) = NewProject(HttpStub.ByUrl(_ => null));
+        PackageTestBed.Run(manager.RestoreMissing());
+        PackageTestBed.Run(manager.SetPinned("prowl.b", true));
+        BundledPackages.Use(Pair("4.0.1", engine: ">=1.0.0"));
+        manager.Reload();
+        Assert.Equal([new CoreUpdate("prowl.a", "4.0.0", "4.0.1")], new CoreUpdates(project.LibraryPath).Pending(manager.Packages));
     }
 
     [Fact]

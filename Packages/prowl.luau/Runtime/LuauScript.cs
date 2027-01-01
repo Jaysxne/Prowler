@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See the LICENSE file in the project root for details.
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -12,12 +13,15 @@ using Prowl.PaperUI;
 
 namespace Prowl.Runtime.Luau;
 
-/// <summary>A property of a script set on one object. A reference has a field of its own, so scenes and prefabs track it.</summary>
+/// <summary>A property of a script set on one object. References have fields of their own, so scenes and prefabs track them.</summary>
 public sealed class LuauPropertyValue
 {
     public string Name = "";
     public object? Value;
     public EngineObject? Reference;
+
+    /// <summary>The objects of a list, null where none is picked yet. Null for anything but a list.</summary>
+    public List<EngineObject?>? References;
 }
 
 /// <summary>
@@ -60,17 +64,49 @@ public sealed class LuauScript : Component
     public object? Get(string name)
     {
         if (_instance is { IsUsable: true } instance) return instance.Table[name];
-        if (Find(name) is { } value) return ReferenceEquals(value.Reference, null) ? value.Value : value.Reference;
-        return Property(name)?.Default;
+        LuauProperty? property = Property(name);
+        LuauPropertyValue? value = Find(name);
+        if (property is { IsList: true }) return ListOf(property, value is { References: { } items } ? items : []);
+        if (value == null || !Fits(value)) return property?.Default;
+        return value.References ?? (ReferenceEquals(value.Reference, null) ? value.Value : value.Reference);
     }
 
-    /// <summary>Sets a property on this object, in the running script too if there is one.</summary>
+    /// <summary>What a list has now, for the inspector: with the places nothing is picked for, unless the running script changed it.</summary>
+    internal IList GetList(LuauProperty property)
+    {
+        List<EngineObject?> set = Find(property.Name)?.References ?? [];
+        if (_instance is { IsUsable: true } instance)
+        {
+            List<EngineObject?> now = [];
+            if (instance.Table[property.Name] is LuauTable table)
+                for (int i = 1; i <= table.Length; i++) now.Add(table[i] as EngineObject);
+            if (!now.SequenceEqual(set.Where(item => Holds(property, item)), ReferenceEqualityComparer.Instance)) set = now;
+        }
+        return ListOf(property, set);
+    }
+
+    private static IList ListOf(LuauProperty property, List<EngineObject?> items)
+    {
+        if (property.Type is not { } type) return new List<EngineObject?>(items);
+        var list = (IList)Activator.CreateInstance(type)!;
+        foreach (EngineObject? item in items) list.Add(Holds(property, item) ? item : null);
+        return list;
+    }
+
+    private static bool Holds(LuauProperty property, EngineObject? item) => item.IsValid() && property.ItemType?.IsInstanceOfType(item) != false;
+
+    /// <summary>
+    /// Sets a property on this object, in the running script too if there is one. A list takes any array or list of
+    /// objects, and the script gets those that exist.
+    /// </summary>
     public void Set(string name, object? value)
     {
         LuauPropertyValue? entry = Find(name);
         if (entry == null) _values.Add(entry = new LuauPropertyValue { Name = name });
         entry.Reference = value as EngineObject;
-        entry.Value = value is EngineObject ? null : RuntimeHelpers.GetObjectValue(value);
+        entry.References = value is IEnumerable<EngineObject?> items and not EngineObject ? [.. items]
+            : value == null && Property(name) is { IsList: true } ? [] : null;
+        entry.Value = value is EngineObject || entry.References != null ? null : RuntimeHelpers.GetObjectValue(value);
         if (_instance is { IsUsable: true } instance) instance.Apply(entry);
     }
 
@@ -81,7 +117,9 @@ public sealed class LuauScript : Component
     public void Reset(string name)
     {
         if (_values.RemoveAll(value => value.Name == name) == 0) return;
-        if (_instance is { IsUsable: true } instance) instance.Table[name] = RuntimeHelpers.GetObjectValue(Property(name)?.Default);
+        if (_instance is not { IsUsable: true } instance) return;
+        LuauProperty? property = Property(name);
+        instance.Table[name] = property is { IsList: true } ? instance.Vm.NewList([]) : RuntimeHelpers.GetObjectValue(property?.Default);
     }
 
     /// <summary>
@@ -95,6 +133,16 @@ public sealed class LuauScript : Component
     private LuauProperty? Property(string name) => _script.IsValid() ? _script!.Properties.FirstOrDefault(property => property.Name == name) : null;
 
     internal IEnumerable<LuauPropertyValue> Values => _values;
+
+    /// <summary>Whether a value is a list where the script now wants one, and isn't where it doesn't.</summary>
+    internal bool Fits(LuauPropertyValue value) => Property(value.Name) is not { } property || property.IsList == (value.References != null);
+
+    /// <summary>The objects of a list that are there and of its type, as a Luau list can't have gaps.</summary>
+    internal List<EngineObject> Filled(LuauPropertyValue value)
+    {
+        LuauProperty? property = Property(value.Name);
+        return [.. value.References!.Where(item => property == null ? item.IsValid() : Holds(property, item)).Select(item => item!)];
+    }
 
     #region Running
 
