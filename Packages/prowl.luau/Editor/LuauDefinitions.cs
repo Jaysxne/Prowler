@@ -59,6 +59,7 @@ internal sealed class LuauDefinitions
     private readonly Dictionary<Assembly, bool> _isDescribed = [];
     private readonly NullabilityInfoContext _nullability = new();
     private readonly StringBuilder _aliases = new(), _types = new(), _globals = new(), _shown = new();
+    private readonly bool _isPortable;
     private int _aliasCount;
     private bool _isShort; // Whether the functions being written leave conversions out
 
@@ -71,9 +72,22 @@ internal sealed class LuauDefinitions
     /// <summary>What to call the types whose names in the file aren't what a person would, as lines of <c>name:shown</c>.</summary>
     public string ShownNames { get; }
 
+    /// <summary>The names of what every script has on <c>self</c> without adding it.</summary>
+    public static IEnumerable<string> SelfMembers => typeof(LuauScript).GetMembers(BindingFlags.Public | BindingFlags.Instance)
+        .Where(member => member is not (MethodBase { IsSpecialName: true } or ConstructorInfo or Type)).Select(member => member.Name).Append("Component").Distinct();
+
+    /// <summary>The names scripts can use for a type of value, leaving out types that only have functions.</summary>
+    public IEnumerable<string> TypeNames => _names.Where(pair => !IsStatic(pair.Key) && LuauTypes.All().GetValueOrDefault(pair.Value) == pair.Key).Select(pair => pair.Value);
+
     /// <summary>Writes the definitions of every type scripts can name now. Takes a while, and can run on any thread.</summary>
-    public LuauDefinitions()
+    /// <param name="isPortable">
+    /// Whether they are for a language server other than Prowl's own, which has to take them as they are. Checking all there is
+    /// to say takes one too long, so lists share a type, a parameter is only what it is called, and the libraries under the
+    /// engine are left out.
+    /// </param>
+    public LuauDefinitions(bool isPortable = false)
     {
+        _isPortable = isPortable;
         IReadOnlyDictionary<string, Type> index = LuauTypes.All();
 
         // Types keep the short name scripts know them by. One that lost its to another is only met through members.
@@ -88,7 +102,7 @@ internal sealed class LuauDefinitions
         }
 
         foreach ((string name, Type type) in globals)
-            if (IsIdentifier(name)) _globals.Append(CultureInfo.InvariantCulture, $"declare {name}: {ClassOf(type)}\n");
+            if (IsIdentifier(name) && (!_isPortable || IsScriptType(type))) _globals.Append(CultureInfo.InvariantCulture, $"declare {name}: {ClassOf(type)}\n");
         string script = Read(typeof(LuauScript)), connection = Read(typeof(LuauConnection));
         Callbacks = string.Concat(Enum.GetNames<LuauCallback>().Select(name => $"{name}:{CallbackArgument(name)}\n"));
 
@@ -99,6 +113,7 @@ internal sealed class LuauDefinitions
         Text = $$"""
             export type LuauClass<T> = { read __instance: T }
             export type LuauEvent<F> = { read Connect: (any, F) -> {{connection}} }
+            export type LuauList<T> = { [number]: T, read Count: number, read Length: number, Add: (any, T) -> (), Insert: (any, number, T) -> (), Remove: (any, T) -> boolean, RemoveAt: (any, number) -> (), Contains: (any, T) -> boolean, IndexOf: (any, T) -> number, Clear: (any) -> () }
             {{_aliases}}
             declare extern type {{ObjectType}} with
             ToString: (any) -> string
@@ -169,7 +184,17 @@ internal sealed class LuauDefinitions
     }
 
     // What a type is as a value, to call its functions or pass it on.
-    private string ClassOf(Type type) => !IsScriptType(type) ? "any" : IsStatic(type) ? NameOf(type) + ClassSuffix : $"{NameOf(type)}{ClassSuffix} & LuauClass<{NameOf(type)}>";
+    private string ClassOf(Type type) => !IsScriptType(type) ? "any" : _isPortable ? PortableClassOf(type) : IsStatic(type) ? NameOf(type) + ClassSuffix : $"{NameOf(type)}{ClassSuffix} & LuauClass<{NameOf(type)}>";
+
+    // Written where it is used. A name for each is what takes a language server longest.
+    private string PortableClassOf(Type type)
+    {
+        if (typeof(Delegate).IsAssignableFrom(type) || type.IsGenericType) return "any";
+        string members = $"{{ {string.Join(", ", ClassMembers(type, NameOf(type)))} }}";
+        if (IsStatic(type)) return members;
+        bool isCallable = !type.IsEnum && !type.IsAbstract && !typeof(Component).IsAssignableFrom(type);
+        return $"{members} & LuauClass<{NameOf(type)}>{(isCallable ? $" & ((...any) -> {NameOf(type)})" : "")}";
+    }
 
     private static bool IsStatic(Type type) => type.IsAbstract && type.IsSealed;
 
@@ -177,7 +202,7 @@ internal sealed class LuauDefinitions
 
     // Whether a type's members are worth writing out: scripts can use any object they are handed, but .NET's own are rare.
     private bool IsWritten(Type type)
-        => type.IsVisible && !type.ContainsGenericParameters && Depth(type) <= 3 && (IsScriptType(type) || IsCollection(type));
+        => type.IsVisible && !type.ContainsGenericParameters && Depth(type) <= 3 && (_isPortable ? !type.IsGenericType && IsScriptType(type) : IsScriptType(type) || IsCollection(type));
 
     private bool IsScriptType(Type type) => !type.IsArray && type.IsVisible && (_isDescribed.TryGetValue(type.Assembly, out bool described) ? described : _isDescribed[type.Assembly] = IsDescribed(type.Assembly));
 
@@ -228,6 +253,7 @@ internal sealed class LuauDefinitions
         if (typeof(MulticastDelegate).IsAssignableFrom(type) && type != typeof(MulticastDelegate)) return Function(type, called: true);
         if (type.ContainsGenericParameters) return ItemOf(type) is { IsGenericParameter: true } ? "{ [number]: T }" : "any";
         if (type == typeof(LuauFunction)) return "((...any) -> ...any)";
+        if (_isPortable && Depth(type) <= 3 && IsCollection(type) && Interface(type, typeof(IDictionary<,>)) == null) return $"LuauList<{Read(ItemOf(type)!)}>";
         return type != typeof(object) && type != typeof(LuauTable) && IsWritten(type) ? NameOf(type) : "any";
     }
 
@@ -245,10 +271,10 @@ internal sealed class LuauDefinitions
         if (type.IsInterface) return "any";
 
         List<string> options = [Read(type)];
-        if (options[0] == "any") return "any";
+        if (options[0] == "any" || (_isPortable && ItemOf(type) != null && type != typeof(string))) return "any";
         if (type.ContainsGenericParameters) return options[0];
         if (type.IsArray || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))) options.Add($"{{ {Write(ItemOf(type)!)} }}");
-        if (!_isShort && _conversions.TryGetValue(type, out List<Type>? sources)) options.AddRange(sources.Select(Read).Where(source => source != "any"));
+        if (!_isShort && _conversions.TryGetValue(type, out List<Type>? sources)) options.AddRange(sources.Where(source => !_isPortable || source == typeof(string) || source == typeof(bool) || IsNumber(source)).Select(Read).Where(source => source != "any"));
         return options.Contains("any") ? "any" : options.Count == 1 ? options[0] : $"({string.Join(" | ", options.Distinct())})";
     }
 
@@ -311,7 +337,9 @@ internal sealed class LuauDefinitions
         string name = NameOf(type);
         if (!IsStatic(type))
         {
-            Type? parent = type.BaseType is { } parentType && parentType != typeof(object) && parentType != typeof(ValueType) && parentType != typeof(Enum) && IsWritten(parentType) ? parentType : null;
+            Type? parent = type.BaseType;
+            while (_isPortable && parent is { IsGenericType: true }) parent = parent.BaseType;
+            if (parent != null && (parent == typeof(object) || parent == typeof(ValueType) || parent == typeof(Enum) || !IsWritten(parent))) parent = null;
             var members = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             if (!type.IsEnum)
@@ -323,7 +351,7 @@ internal sealed class LuauDefinitions
             Declare(name, parent == null ? ObjectType : NameOf(parent), members);
         }
 
-        if (!type.IsArray && IsScriptType(type) && !type.IsGenericType) WriteClass(type, name);
+        if (!_isPortable && !type.IsArray && IsScriptType(type) && !type.IsGenericType) WriteClass(type, name);
     }
 
     // Luau wants a type before the ones that extend it.
@@ -342,16 +370,23 @@ internal sealed class LuauDefinitions
     }
 
     // Whether a member has to be written for a type, rather than come from the one it extends.
-    private static bool IsNew(MemberInfo member, Type type, Type? parent)
+    private bool IsNew(MemberInfo member, Type type, Type? parent)
     {
         if (member is MethodBase { IsSpecialName: true } or ConstructorInfo or Type) return false;
+        if (_isPortable && member.Name is ("Equals" or "GetHashCode" or "ToString")) return false;
         if (member.DeclaringType == typeof(object) || member.DeclaringType == typeof(ValueType)) return false;
         if (parent == null) return true;
         if (member.DeclaringType != type && !member.DeclaringType!.IsAssignableFrom(parent)) return true;
-        return member.DeclaringType == type && !(member is MethodInfo method && method.GetBaseDefinition().DeclaringType != type);
+        return member.DeclaringType == type && !(member is MethodInfo method && method.GetBaseDefinition().DeclaringType is { } first && first != type && first.IsAssignableFrom(parent));
     }
 
     private void WriteClass(Type type, string name)
+    {
+        Declare(name + ClassSuffix, null, ClassMembers(type, name));
+        _shown.Append(CultureInfo.InvariantCulture, $"{name}{ClassSuffix}:{Show(type)}\n");
+    }
+
+    private List<string> ClassMembers(Type type, string name)
     {
         var members = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -371,16 +406,15 @@ internal sealed class LuauDefinitions
             if (!type.IsAbstract && !typeof(Component).IsAssignableFrom(type))
             {
                 List<string> constructors = Signatures(LuauBinding.Of(type).Constructors, null, name), calls = Signatures(LuauBinding.Of(type).Constructors, "any", name);
-                if (type.IsValueType) { constructors.Add($"() -> {name}"); calls.Add($"(any) -> {name}"); }
+                if (type.IsValueType && !constructors.Contains($"(...any) -> {name}")) { constructors.Add($"() -> {name}"); calls.Add($"(any) -> {name}"); }
                 if (constructors.Count > 0)
                 {
                     members.Add($"new: {Overloaded(constructors)}");
-                    members.Add($"__call: {Overloaded(calls)}");
+                    if (!_isPortable) members.Add($"__call: {Overloaded(calls)}");
                 }
             }
         }
-        Declare(name + ClassSuffix, null, members);
-        _shown.Append(CultureInfo.InvariantCulture, $"{name}{ClassSuffix}:{Show(type)}\n");
+        return members;
     }
 
     private void WriteMember(List<string> members, LuauMember member, MemberInfo info, Type type)
@@ -395,7 +429,7 @@ internal sealed class LuauDefinitions
                 {
                     // Type parameters can't be declared inside an extern type.
                     string alias = "LuauGeneric" + _aliasCount++.ToString(CultureInfo.InvariantCulture);
-                    _aliases.Append(CultureInfo.InvariantCulture, $"export type {alias} = {signature}\n");
+                    _aliases.Append(CultureInfo.InvariantCulture, $"{(_isPortable ? "" : "export ")}type {alias} = {signature}\n");
                     signature = alias;
                 }
                 members.Add($"{key}: {signature}");
@@ -411,7 +445,7 @@ internal sealed class LuauDefinitions
                 if (MayBeNull(nullability, reading: true)) read = Optional(read);
                 if (MayBeNull(nullability, reading: false)) write = Optional(write);
                 members.Add($"{key}: {read}");
-                if (member.Set != null) members.Add($"{Key("__set_" + member.Name)}: {(write == read ? "true" : write)}");
+                if (member.Set != null && !_isPortable) members.Add($"{Key("__set_" + member.Name)}: {(write == read ? "true" : write)}");
                 break;
         }
     }
@@ -473,8 +507,18 @@ internal sealed class LuauDefinitions
         // Luau weighs every overload against every other, which takes it too long for a function with dozens that each take
         // several types. Those list the types themselves, and let anything else through.
         const int Many = 8;
-        _isShort = overloads.Length > Many;
         bool generic = Array.Exists(overloads, overload => overload.TypeArguments > 0);
+
+        // A language server refuses the whole file over one of those, and can't choose between a list and what lets anything
+        // through. What they return is worth more than what they take.
+        const int ManyPortable = 6;
+        if (_isPortable && !generic && overloads.Length > ManyPortable)
+        {
+            string[] given = [.. overloads.Select(Returned).Distinct()];
+            return [$"(...any) -> {returns ?? (given is [{ } same] ? same : "any")}"];
+        }
+
+        _isShort = overloads.Length > Many;
         foreach (LuauOverload overload in overloads)
         {
             // GetComponent(Type) and the like, which say less of what they return than GetComponent<T>() does.
@@ -491,6 +535,12 @@ internal sealed class LuauDefinitions
         if (_isShort) result.Add("(...any) -> any");
         _isShort = false;
         return [.. result.Distinct()];
+    }
+
+    private string Returned(LuauOverload overload)
+    {
+        if (Enumerable.Range(0, overload.Infos.Length).Any(overload.IsReturned)) return "any";
+        return overload.ReturnsValue ? Read(((MethodInfo)overload.Method).ReturnType) : "()";
     }
 
     private string Signature(LuauOverload overload, string? self, string? returns, string? typeArgument, bool asArray)

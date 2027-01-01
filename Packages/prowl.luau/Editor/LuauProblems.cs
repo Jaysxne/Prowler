@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 
 using Prowl.Editor.Core;
 using Prowl.Editor.Importers;
+using Prowl.Editor.Projects;
 using Prowl.Editor.Projects.Scripting;
 using Prowl.Ember;
 using Prowl.Runtime;
@@ -24,12 +25,13 @@ internal static class LuauProblems
 {
     private const int MaxLogged = 50;
 
-    // What a check needs of a script, taken on the main thread.
-    private sealed record Script(string Path, string Source, IReadOnlyList<LuauProperty> Properties, Dictionary<string, string> Modules, bool CanRun);
+    /// <summary>What a check needs of a script, taken on the main thread.</summary>
+    internal sealed record Script(string Path, string Source, IReadOnlyList<LuauProperty> Properties, Dictionary<string, string> Modules, bool CanRun);
 
     private static IReadOnlyList<LuauDiagnostic> s_found = [];
     private static int s_requests;
     [ReloadIgnore] private static int s_isRunning;
+    [ReloadIgnore] private static readonly Lock s_defining = new();
     [ReloadIgnore] private static LuauDefinitions? s_definitions;
     [ReloadIgnore] private static int s_definedFor;
 
@@ -64,6 +66,7 @@ internal static class LuauProblems
                 });
                 IReadOnlyList<LuauDiagnostic> found = scripts.Count == 0 ? [] : Check(scripts);
                 EditorApplication.RunOnMainThread(() => Show(found));
+                if (scripts.Count > 0 && IsCurrent() && Project.Current is { } project) LuauLanguageServer.Update(project.RootPath);
             }
             while (IsCurrent() && handled != Volatile.Read(ref s_requests));
         }
@@ -81,7 +84,8 @@ internal static class LuauProblems
     // Whether this is still the build in use, and not one that a recompile replaced while it was checking.
     private static bool IsCurrent() => RuntimeUtils.AssemblySource().Contains(typeof(LuauProblems).Assembly);
 
-    private static List<Script> Collect()
+    /// <summary>The project's scripts as they are saved. For the main thread.</summary>
+    internal static List<Script> Collect()
     {
         if (!IsCurrent() || EditorAssetBackend.Instance is not { } assets) return [];
         var scripts = new List<Script>();
@@ -96,21 +100,39 @@ internal static class LuauProblems
         return scripts;
     }
 
-    private static IReadOnlyList<LuauDiagnostic> Check(List<Script> scripts)
+    /// <summary>A script as it is being written, with what is known of it from when it was saved. For the main thread.</summary>
+    internal static Script Unsaved(string path, string source, Script? saved)
     {
-        int build = LuauTypes.LoadedAssemblies();
-        if (s_definitions is not { } definitions || s_definedFor != build)
-        {
-            s_definitions = definitions = new LuauDefinitions();
-            s_definedFor = build;
-        }
+        if (saved != null && saved.Source == source) return saved;
+        var modules = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string name in LuauScriptAsset.RequiredNames(source))
+            if (LuauImporter.Resolve(path, name) is var guid && guid != Guid.Empty && EditorAssetBackend.Instance?.GuidToPath(guid) is { } module) modules[name] = module;
+        return new Script(path, source, saved?.Properties ?? [], modules, CanRun: true);
+    }
 
-        LuauCheckedScript[] given = [.. scripts.Select(script => new LuauCheckedScript(script.Path, script.Source,
+    /// <summary>The types scripts can use now. Takes a while when the C# they come from has changed, and can run on any thread.</summary>
+    internal static LuauDefinitions Definitions()
+    {
+        lock (s_defining)
+        {
+            int build = LuauTypes.LoadedAssemblies();
+            if (s_definitions is { } known && s_definedFor == build) return known;
+            s_definedFor = build;
+            return s_definitions = new LuauDefinitions();
+        }
+    }
+
+    /// <summary>Scripts as the checker takes them.</summary>
+    internal static LuauCheckedScript[] Describe(IEnumerable<Script> scripts, LuauDefinitions definitions)
+        => [.. scripts.Select(script => new LuauCheckedScript(script.Path, script.Source,
             string.Concat(script.Properties.Select(property => $"{property.Name}:{definitions.PropertyType(property) ?? "any"}\n")), script.Modules))];
 
+    private static IReadOnlyList<LuauDiagnostic> Check(List<Script> scripts)
+    {
+        LuauDefinitions definitions = Definitions();
         // One that can't be read at all has had its own error since it was imported.
         HashSet<string> broken = [.. scripts.Where(script => !script.CanRun).Select(script => script.Path)];
-        return [.. LuauTypeChecker.Check(definitions, given).Where(found => !broken.Contains(found.Path))];
+        return [.. LuauTypeChecker.Check(definitions, Describe(scripts, definitions)).Where(found => !broken.Contains(found.Path))];
     }
 
     private static void Show(IReadOnlyList<LuauDiagnostic> found)
