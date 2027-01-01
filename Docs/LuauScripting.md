@@ -98,7 +98,7 @@ Luau files open in the built-in script editor, in the same tabs as C#, when it i
 
 - Syntax highlighting, folding and automatic indenting.
 - Mistakes underlined as you type, from the type checker, including in text you haven't saved.
-- Autocomplete for the engine, your C# classes, required modules, and the script's own properties and functions. After `function Player:` it offers the functions the engine calls, such as `Update`. Choosing a method after a dot changes the dot to a colon.
+- Autocomplete for the engine, your C# classes, required modules, and the script's own properties and functions. A property has its type as soon as it is written: after `target = GameObject`, `self.target` is a `GameObject`. One that only running the script can tell, such as the result of a function of yours, gets it when the script is saved. After `function Player:` it offers the functions the engine calls, such as `Update`. Choosing a method after a dot changes the dot to a colon.
 - Types when you hover over a name.
 
 While a file has a syntax error, only the syntax error is shown. Renaming and finding references are only there for C#.

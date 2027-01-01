@@ -118,6 +118,63 @@ public class LuauCodeEditorTests : EditorTestHarness
 
     #endregion
 
+    private const string Listed = "local Person = {}\nPerson.Properties = {\n\tplace = Float3.new(1, 2, 3),\n\tspeed = -90,\n}\nfunction Person:Start()\n\tself.tint = Color.Red\n\t";
+
+    private static string?[] TypesOf(CodeCompletionList? list, params string[] names)
+        => [.. names.Select(name => list!.Items.FirstOrDefault(item => item.Label == name)?.Detail)];
+
+    [Fact]
+    public async Task Properties_HaveTheirTypes_BeforeTheyAreSaved()
+    {
+        string listed = Listed.Replace("\tspeed", "\tobj = GameObject,\n\tkey = KeyCode.Space,\n\tother = Nothing.Known,\n\tspeed", StringComparison.Ordinal);
+        (CodeLanguageSession session, _, CodeCompletionList? list) = await Complete("self.|", listed, "\nend\nreturn Person");
+        session.Dispose();
+        Assert.Equal(["GameObject", "KeyCode", "Float3", "number", "Color", "any"], TypesOf(list, "obj", "key", "place", "speed", "tint", "other"));
+
+        // A type of the script's own by the same name is another one.
+        (session, _, list) = await Complete("self.|", "type Color = { red: number }\n" + listed, "\nend\nreturn Person");
+        session.Dispose();
+        Assert.Equal(["GameObject", "any"], TypesOf(list, "obj", "tint"));
+    }
+
+    [Fact]
+    public async Task SavingAnOpenScript_RefreshesWhatIsKnownOfIt()
+    {
+        // Only running the script says what this one is.
+        const string Helped = "\tobj = pick(),\n";
+        string text = "local function pick() return GameObject end\n" + Listed + "\nend\nreturn Person";
+        WriteScript("Person.luau", text);
+        Assets.ImportFile("Person.luau");
+        string path = AssetAbsolutePath("Person.luau");
+        ScriptEditorWindow.OpenFor(path);
+        CodeEditor editor = ScriptEditorWindow.EditorFor(path)!;
+        try
+        {
+            Assert.Equal([null, "number"], TypesOf(await Members(), "obj", "speed"));
+            int speed = text.IndexOf("\tspeed", StringComparison.Ordinal);
+            editor.ApplyEdits([new CodeTextEdit(speed, "\tspeed = -90,\n".Length, Helped)]);
+            Assert.Equal(["any", null], TypesOf(await Members(), "obj", "speed"));
+            ScriptEditorWindow.SaveAll();
+            Assert.False(editor.IsDirty);
+            Assert.Equal(["GameObject", null], TypesOf(await Members(), "obj", "speed"));
+        }
+        finally
+        {
+            ScriptEditorWindow.SaveAll(); // The window outlives the test, and others look for unsaved work
+            editor.Language = new CodeLanguage();
+        }
+
+        // What self has, without leaving anything written.
+        async Task<CodeCompletionList?> Members()
+        {
+            int at = editor.Text.IndexOf("\n\t\nend", StringComparison.Ordinal) + 2;
+            editor.ApplyEdits([new CodeTextEdit(at, 0, "self.")]);
+            CodeCompletionList? list = await editor.Session!.GetCompletionsAsync(at + 5, CodeCompletionTrigger.Invoke, Cancel);
+            editor.ApplyEdits([new CodeTextEdit(at, 5, "")]);
+            return list;
+        }
+    }
+
     [Fact]
     public void Window_OpensEditsAndSavesScripts()
     {
