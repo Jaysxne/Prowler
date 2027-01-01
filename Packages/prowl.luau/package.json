@@ -1,6 +1,6 @@
 {
   "name": "prowl.luau",
-  "hotfix": "4.1.0.2",
+  "hotfix": "4.1.0.3",
   "displayName": "Luau",
   "description": "Luau scripting beside C#: .luau scripts on objects, the engine's API, tasks, modules and live reload.",
   "license": "MIT",
