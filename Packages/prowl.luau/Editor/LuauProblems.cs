@@ -61,7 +61,11 @@ internal static class LuauProblems
                 List<Script> scripts = [];
                 EditorApplication.RunOnMainThread(() =>
                 {
-                    if (IsCurrent()) LuauImporter.Watch(); // There were no assets to watch yet when the project opened
+                    if (IsCurrent())
+                    {
+                        LuauImporter.Watch(); // There were no assets to watch yet when the project opened
+                        LuauImporter.Relink();
+                    }
                     scripts = Collect();
                 });
                 IReadOnlyList<LuauDiagnostic> found = scripts.Count == 0 ? [] : Check(scripts);

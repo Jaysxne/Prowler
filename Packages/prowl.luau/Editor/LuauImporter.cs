@@ -30,6 +30,10 @@ public sealed class LuauImporter : AssetImporter
         foreach (LuauModuleLink module in script.Modules) ctx.AddDependency(module.Script);
         ctx.SetMainAsset(script);
 
+        // Said here as well as in OnChanged, which isn't told of a file imported by itself, such as one saved in the editor.
+        LuauWorkspace.OnScriptsChanged();
+        LuauProblems.Request();
+
         // Imported all the same. An object keeps its script and what is set on it while a mistake is fixed.
         if (script.Error.Length > 0) Debug.LogError($"{path}: {script.Error}");
         else if (script.PropertyError.Length > 0) Debug.LogWarning($"{path}: its properties can't be shown in the inspector. {script.PropertyError}");

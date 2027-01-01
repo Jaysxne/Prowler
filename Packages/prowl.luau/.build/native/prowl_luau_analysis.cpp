@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -112,15 +113,16 @@ struct Prepared
     }
 };
 
-const char* literal_type(AstExpr* value)
+std::string literal_type(AstExpr* value)
 {
+    if (AstExprUnary* unary = value->as<AstExprUnary>(); unary && unary->op == AstExprUnary::Minus) value = unary->expr;
     if (value->is<AstExprConstantNumber>()) return "number";
     if (value->is<AstExprConstantString>() || value->is<AstExprInterpString>()) return "string";
     if (value->is<AstExprConstantBool>()) return "boolean";
     return kAny;
 }
 
-void add_field(Fields& fields, const std::string& name, const char* type)
+void add_field(Fields& fields, const std::string& name, const std::string& type)
 {
     auto [found, added] = fields.emplace(name, type);
     if (!added && found->second != type) found->second = kAny;
@@ -201,8 +203,9 @@ struct SelfFields : AstVisitor
     Fields& fields;
     Fields others;
     bool open = false; // Whether it can have fields that aren't written out
+    std::function<std::string(AstExpr*)> type_of;
 
-    explicit SelfFields(Fields& fields) : fields(fields) {}
+    SelfFields(Fields& fields, std::function<std::string(AstExpr*)> type_of) : fields(fields), type_of(std::move(type_of)) {}
 
     bool is_self(AstExpr* expr) const { return selves.count(local_of(expr)) != 0; }
 
@@ -212,7 +215,7 @@ struct SelfFields : AstVisitor
         {
             if (AstExprIndexName* index = node->vars.data[i]->as<AstExprIndexName>())
             {
-                if (is_self(index->expr)) add_field(fields, index->index.value, i < node->values.size ? literal_type(node->values.data[i]) : kAny);
+                if (is_self(index->expr)) add_field(fields, index->index.value, i < node->values.size ? type_of(node->values.data[i]) : kAny);
                 else add_field(others, index->index.value, kAny);
             }
             else if (AstExprIndexExpr* index = node->vars.data[i]->as<AstExprIndexExpr>())
@@ -303,6 +306,8 @@ struct Checker : FileResolver, ConfigResolver
     std::set<std::string> explicit_modes; // Modules that say how strictly to check them
     ModulePtr definition_module; // Holds the engine's types
     std::set<const ExternType*> classes; // The types of the engine's types as values, which have what is static
+    std::unordered_map<const ExternType*, std::string> type_names; // What the definitions call each of the engine's types
+    const std::string class_suffix = "__class"; // Ends the names of those
     std::set<std::string> hidden_types;  // Names only the definitions use
     std::unique_ptr<Frontend> frontend;
     std::string error;
@@ -342,6 +347,74 @@ struct Checker : FileResolver, ConfigResolver
         return ModuleInfo{found ? std::string(found) : text};
     }
 
+    // The type of a value written with nothing but the engine's names, such as Color.Red or Float3.new(1, 2, 3).
+    std::optional<TypeId> engine_type(AstExpr* value, const std::set<std::string>& own)
+    {
+        if (AstExprGroup* group = value->as<AstExprGroup>()) return engine_type(group->expr, own);
+        if (AstExprGlobal* global = value->as<AstExprGlobal>())
+        {
+            if (own.count(global->name.value)) return std::nullopt;
+            return frontend->globals.globalScope->lookup(global->name);
+        }
+        if (AstExprIndexName* index = value->as<AstExprIndexName>())
+        {
+            std::optional<TypeId> of = engine_type(index->expr, own);
+            const ExternType* type = of ? extern_of(*of) : nullptr;
+            const Property* found = type ? lookupExternTypeProp(type, index->index.value) : nullptr;
+            return found ? found->readTy : std::nullopt;
+        }
+        AstExprCall* call = value->as<AstExprCall>();
+        std::optional<TypeId> called = call ? engine_type(call->func, own) : std::nullopt;
+        if (!called) return std::nullopt;
+        if (const ExternType* type = extern_of(*called); type && classes.count(type)) return instance_of(type);
+        std::optional<TypeId> gives;
+        for (const FunctionType* function : functions(follow(*called)))
+        {
+            std::vector<TypeId> head = flatten(function->retTypes).first;
+            if (is_catch_all(function)) continue;
+            if (head.empty() || (gives && follow(*gives) != follow(head[0]))) return std::nullopt;
+            gives = head[0];
+        }
+        return gives;
+    }
+
+    // What one of the engine's types is, given what it is as a value.
+    std::optional<TypeId> instance_of(const ExternType* as_value)
+    {
+        auto name = type_names.find(as_value);
+        if (name == type_names.end()) return std::nullopt;
+        std::optional<TypeFun> found = frontend->globals.globalScope->lookupType(name->second.substr(0, name->second.size() - class_suffix.size()));
+        return found ? std::optional<TypeId>(found->type) : std::nullopt;
+    }
+
+    // The name of the type of a value, as far as the value alone says it. One of the engine's types that is listed in
+    // Properties stands for an object of it.
+    std::string value_type(AstExpr* value, const std::set<std::string>& own, bool is_property)
+    {
+        std::string literal = literal_type(value);
+        std::optional<TypeId> type = literal == kAny ? engine_type(value, own) : std::nullopt;
+        if (!type) return literal;
+        const ExternType* found = extern_of(*type);
+        if (found && classes.count(found))
+        {
+            std::optional<TypeId> instance = is_property ? instance_of(found) : std::nullopt;
+            const ExternType* object = instance ? get<ExternType>(follow(*instance)) : nullptr;
+            std::optional<TypeFun> objects = frontend->globals.globalScope->lookupType("EngineObject");
+            const ExternType* base = objects ? get<ExternType>(follow(objects->type)) : nullptr;
+            if (!object || !base || !isSubclass(object, base)) return kAny;
+            found = object;
+        }
+        else if (found != get<ExternType>(follow(*type))) return kAny;
+        if (found)
+        {
+            auto name = type_names.find(found);
+            return name == type_names.end() ? kAny : name->second;
+        }
+        const PrimitiveType* primitive = get<PrimitiveType>(follow(*type));
+        if (!primitive) return kAny;
+        return primitive->type == PrimitiveType::Number ? "number" : primitive->type == PrimitiveType::String ? "string" : primitive->type == PrimitiveType::Boolean ? "boolean" : kAny;
+    }
+
     void prepare(const std::string& name, const std::string& source, const std::string& properties, Prepared& out)
     {
         out.source = source;
@@ -374,19 +447,23 @@ struct Checker : FileResolver, ConfigResolver
         bool is_script = !properties.empty(), open = false;
         Fields fields;
         std::vector<AstStatFunction*> methods;
-        std::set<std::string> type_names;
-        // The host says what each one holds, unless it couldn't run the script to find out.
+        std::set<std::string> own_types;
+        const std::set<std::string>& own = own_globals[name];
+        Fields listed; // In Properties
+        bool lists_all = parsed.errors.empty();
         auto add_member = [&](const std::string& member, AstExpr* value)
         {
-            add_field(fields, member, literal_type(value));
+            add_field(fields, member, value_type(value, own, false));
             if (member != "Properties") return;
             AstExprTable* table = value->as<AstExprTable>();
-            if (!table) { open = true; return; }
+            if (!table) { open = true; lists_all = false; return; }
+            // A mistake further down, such as a line being written, says nothing of what is listed here.
+            lists_all = std::none_of(parsed.errors.begin(), parsed.errors.end(), [&](const ParseError& found) { return found.getLocation().begin < table->location.end; });
             for (const AstExprTable::Item& item : table->items)
             {
                 AstExprConstantString* key = item.key ? item.key->as<AstExprConstantString>() : nullptr;
-                if (key) add_field(fields, std::string(key->value.data, key->value.size), literal_type(item.value));
-                else open = true;
+                if (key) listed[std::string(key->value.data, key->value.size)] = value_type(item.value, own, true);
+                else { open = true; lists_all = false; }
             }
         };
         auto see = [&](const std::string& member)
@@ -441,9 +518,9 @@ struct Checker : FileResolver, ConfigResolver
                 if (called && called->name == "setmetatable" && call->args.size > 0 && local_of(call->args.data[0]) == script) open = true;
             }
             else if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
-                type_names.insert(alias->name.value);
+                own_types.insert(alias->name.value);
             else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
-                type_names.insert(function->name.value); // So is `type` above `function Script:Start()`, while one is being written
+                own_types.insert(function->name.value); // So is `type` above `function Script:Start()`, while one is being written
         }
         if (!parsed.errors.empty())
         {
@@ -469,7 +546,7 @@ struct Checker : FileResolver, ConfigResolver
             out.methods[member] = member + "(" + takes + ")";
         }
 
-        SelfFields visitor(fields);
+        SelfFields visitor(fields, [&](AstExpr* value) { return value_type(value, own, false); });
         for (AstStatFunction* method : methods)
             if (method->func->self)
                 visitor.selves.insert(method->func->self);
@@ -479,11 +556,21 @@ struct Checker : FileResolver, ConfigResolver
 
         std::istringstream lines(properties);
         for (std::string line; std::getline(lines, line);)
-            if (size_t colon = line.find(':'); colon != std::string::npos) fields[line.substr(0, colon)] = line.substr(colon + 1);
+        {
+            // The host knows these from running the script as it was last saved, so they only add to what is written now.
+            size_t colon = line.find(':');
+            if (colon == std::string::npos) continue;
+            auto written = listed.find(line.substr(0, colon));
+            if (written == listed.end() && !lists_all) listed[line.substr(0, colon)] = line.substr(colon + 1);
+            else if (written != listed.end() && written->second == kAny) written->second = line.substr(colon + 1);
+        }
+        for (const auto& [field, type] : listed) fields[field] = type;
+        for (auto& [field, type] : fields)
+            if (own_types.count(type)) type = kAny; // The script means another type by that name
 
         // Named after the script, as errors show it. The checker's types and values have separate names.
         std::string self = script->name.value;
-        while (type_names.count(self) || frontend->globals.globalScope->lookupType(self)) self += "_";
+        while (own_types.count(self) || frontend->globals.globalScope->lookupType(self)) self += "_";
 
         // Members of the component come from its own type, whatever the script puts in them.
         std::string declared = "declare extern type " + self + " extends " + self_base + " with ";
@@ -550,13 +637,13 @@ struct Checker : FileResolver, ConfigResolver
     // property that can be set has a second one, named with a prefix, that says what to: `true` for just what it reads as.
     void finish_definitions(const std::unordered_map<std::string, std::string>& names)
     {
-        const std::string class_suffix = "__class";
         const std::string prefix = "__set_";
         for (auto& [name, binding] : frontend->globals.globalScope->exportedTypeBindings)
         {
             ExternType* type = getMutable<ExternType>(follow(binding.type));
             if (!type || type->definitionModuleName != "@prowl") continue;
             if (name.size() > class_suffix.size() && name.compare(name.size() - class_suffix.size(), class_suffix.size(), class_suffix) == 0) classes.insert(type);
+            type_names[type] = name;
             if (names.count(name)) hidden_types.insert(name);
             for (auto it = type->props.begin(); it != type->props.end();)
             {
@@ -836,6 +923,13 @@ struct Checker : FileResolver, ConfigResolver
         return found;
     }
 
+    // The definitions end some lists of overloads with one that lets anything through.
+    static bool is_catch_all(const FunctionType* function)
+    {
+        std::vector<TypeId> gives = flatten(function->retTypes).first;
+        return flatten(function->argTypes).second && gives.size() == 1 && get<AnyType>(follow(gives[0]));
+    }
+
     // The engine's take the object they are called on as anything.
     static bool takes_object(const FunctionType* function)
     {
@@ -880,12 +974,7 @@ struct Checker : FileResolver, ConfigResolver
         const size_t most = 8;
         if (overloads.size() > 1)
         {
-            // The definitions end some lists with one that lets anything through.
-            overloads.erase(std::remove_if(overloads.begin(), overloads.end(), [](const FunctionType* function)
-            {
-                std::vector<TypeId> gives = flatten(function->retTypes).first;
-                return flatten(function->argTypes).second && gives.size() == 1 && get<AnyType>(follow(gives[0]));
-            }), overloads.end());
+            overloads.erase(std::remove_if(overloads.begin(), overloads.end(), is_catch_all), overloads.end());
         }
         std::string text;
         for (size_t i = 0; i < overloads.size() && i < most; i++) text += (i > 0 ? "\n" : "") + signature(name, overloads[i], is_method, of_engine);
