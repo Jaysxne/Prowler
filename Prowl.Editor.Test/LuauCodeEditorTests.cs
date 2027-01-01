@@ -41,6 +41,23 @@ public class LuauCodeEditorTests : EditorTestHarness
 
     private static string Shown(CodeQuickInfo? info) => string.Concat(info!.Signature.Select(part => part.Text));
 
+    [Theory]
+    [InlineData("<T>(self: Test<T>) -> T", "", "Test<T>] This T is the function's own, not the one of Test")]
+    [InlineData("<T>(self: Test<T>) -> T", "x:", "Test<T>] This T is the function's own, not the one of Test")]
+    [InlineData("<T>(other: Test<number>) -> T", "", "Test<number>] Test refers to itself here with other types")]
+    [InlineData("(self: Test<T>) -> T", "", null)]
+    [InlineData("<U>(self: Test<T>, other: U) -> U", "", null)]
+    public async Task RecursiveTypeWithOtherParameters_IsAMistake(string function, string line, string? mistake)
+    {
+        foreach (string mode in (string[])["", "--!strict\n"])
+        {
+            string[] found = await Mistakes($"{mode}type Test<T> = {{ Do: {function}, var: T }}\nlocal x = (nil :: any) :: Test<Texture>\n{line}\n");
+            found = [.. found.Where(text => text.StartsWith("Warning", StringComparison.Ordinal))];
+            if (mistake == null) Assert.Empty(found);
+            else Assert.StartsWith("Warning [" + mistake, Assert.Single(found));
+        }
+    }
+
     #region Written form
 
     private static string Kinds(string line, ref int state)

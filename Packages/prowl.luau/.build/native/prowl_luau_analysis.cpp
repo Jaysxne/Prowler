@@ -276,6 +276,47 @@ struct FindMethods : AstVisitor
     }
 };
 
+// The declaration of a type that a place is in. Also the parameter a function around the place has one of the same name as,
+// if that is all that keeps what is there from being the type with its own parameters.
+struct FindAlias : AstVisitor
+{
+    Location at;
+    AstStatTypeAlias* found = nullptr;
+    std::string hidden;
+
+    explicit FindAlias(Location at) : at(at) {}
+
+    bool visit(AstStatTypeAlias* node) override
+    {
+        if (node->location.encloses(at)) found = node;
+        return found == node;
+    }
+
+    bool visit(AstType*) override { return true; }
+
+    bool visit(AstTypeReference* node) override
+    {
+        if (!found || !(node->location == at)) return true;
+        bool own = node->parameters.size == found->generics.size;
+        for (size_t i = 0; own && i < node->parameters.size; i++)
+        {
+            AstTypeReference* given = node->parameters.data[i].type ? node->parameters.data[i].type->as<AstTypeReference>() : nullptr;
+            own = given && !given->prefix && given->name == found->generics.data[i]->name;
+        }
+        if (!own) hidden.clear();
+        return true;
+    }
+
+    bool visit(AstTypeFunction* node) override
+    {
+        if (!found || !node->location.encloses(at)) return true;
+        for (AstGenericType* own : node->generics)
+            for (AstGenericType* outer : found->generics)
+                if (own->name == outer->name) hidden = own->name.value;
+        return true;
+    }
+};
+
 // The name in the last line that returns one, for a script whose end can't be read.
 std::string returned_name(const std::string& source)
 {
@@ -872,14 +913,51 @@ struct Checker : FileResolver, ConfigResolver
         return message;
     }
 
+    void report(const ModuleName& module, Location where, bool is_syntax, const std::string& message)
+    {
+        auto source = prepared.find(module);
+        if (source != prepared.end()) where = {source->second.original(where.begin), source->second.original(where.end)};
+        host.report(module.c_str(), int(where.begin.line) + 1, int(where.begin.column) + 1, int(where.end.line) + 1, int(where.end.column) + 1, is_syntax, message.c_str());
+    }
+
+    // A type that refers to itself with other parameters than its own has no type there. Luau notes each place in the scope
+    // it is in, but says nothing of one inside a function with parameters of its own. Only those before a place are told of.
+    void check_recursive_types(const std::string& name, Position before)
+    {
+        SourceModule* source = frontend->getSourceModule(name);
+        ModulePtr module = frontend->moduleResolver.getModule(name);
+        if (!source || !module || source->mode == Mode::NoCheck) return;
+
+        std::map<Position, std::pair<Location, std::string>> places;
+        for (const auto& [_, scope] : module->scopes)
+            for (const auto& [type, at] : scope->invalidTypeAliases)
+                if (at.end <= before) places[at.begin] = {at, type};
+
+        for (const auto& [_, place] : places)
+        {
+            const auto& [at, type] = place;
+            FindAlias visitor(at);
+            source->root->visit(&visitor);
+            report(name, at, false, visitor.hidden.empty()
+                ? type + " refers to itself here with other types than its own parameters, which Luau can't work out, so this has no type"
+                : "This " + visitor.hidden + " is the function's own, not the one of " + type + ", so Luau can't work out the type. Remove " + visitor.hidden + " from the <> before the function's parameters");
+        }
+    }
+
     void check(const std::string& name)
     {
         CheckResult result = frontend->check(name);
 
         // What follows a mistake in how a module is written is guessed at, so nothing else said of it is sure.
         std::set<std::string> unreadable;
+        Position readable{~0u, ~0u};
         for (const TypeError& found : result.errors)
-            if (get<SyntaxError>(found)) unreadable.insert(found.moduleName);
+            if (get<SyntaxError>(found))
+            {
+                unreadable.insert(found.moduleName);
+                if (found.moduleName == name) readable = std::min(readable, found.location.begin);
+            }
+        check_recursive_types(name, readable);
         for (size_t i = 0; i < result.errors.size(); i++)
         {
             const TypeError& found = result.errors[i];
@@ -889,13 +967,10 @@ struct Checker : FileResolver, ConfigResolver
             std::string details;
             if (i + 1 < result.errors.size())
                 if (auto extra = get<ExtraInformation>(result.errors[i + 1])) { details = "\n" + extra->message; i++; }
+            if (get<RecursiveRestraintViolation>(found) && found.moduleName == name) continue;
             if (get<ExtraInformation>(found) || (!explicit_modes.count(found.moduleName) && !is_sure(found))) continue;
 
-            Location where = found.location;
-            auto source = prepared.find(found.moduleName);
-            if (source != prepared.end()) where = {source->second.original(where.begin), source->second.original(where.end)};
-            std::string message = tidy(describe(found) + details);
-            host.report(found.moduleName.c_str(), int(where.begin.line) + 1, int(where.begin.column) + 1, int(where.end.line) + 1, int(where.end.column) + 1, is_syntax, message.c_str());
+            report(found.moduleName, found.location, is_syntax, tidy(describe(found) + details));
         }
         for (const ModuleName& late : result.timeoutHits)
             host.report(late.c_str(), 1, 1, 1, 1, 0, "This script is too complex to check, so mistakes in it may not be shown");
