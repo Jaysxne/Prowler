@@ -228,7 +228,7 @@ Prowler has no releases of its own yet, so build it from source.
 
 ### Installation
 
-1. Clone the repo with `git clone -b luau-scripting https://github.com/Jaysxne/Prowler.git`
+1. Clone the repo with `git clone https://github.com/Jaysxne/Prowler.git`
 2. Open `Prowl.slnx` with your editor ([Visual Studio](https://visualstudio.microsoft.com/), [VSCode](https://code.visualstudio.com/), [Rider](https://www.jetbrains.com/rider/), etc.)
 3. Build and run `Prowl.Editor`
 4. That's it! 😄 🎉
