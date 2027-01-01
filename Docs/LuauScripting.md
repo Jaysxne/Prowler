@@ -103,6 +103,20 @@ Luau files open in the built-in script editor, in the same tabs as C#, when it i
 
 While a file has a syntax error, only the syntax error is shown. Renaming and finding references are only there for C#.
 
+### Visual Studio Code
+
+Install the [Luau Language Server](https://marketplace.visualstudio.com/items?itemName=JohnnyMorganz.luau-lsp) extension (1.71 or later) and open the project's folder. Once a project has a Luau script, Prowler writes what the extension needs:
+
+- `Library/Luau/prowler.d.luau` has the types of the engine, its packages and your C#. It is written again when they change, and the extension then asks to be reloaded: run **Luau: Reload Language Server**.
+- `Library/Luau/prowler.plugin.luau` tells the extension what `self` is, what functions such as `Update` are given, and that `require` also looks from `Assets`.
+- `.vscode/settings.json` gets the settings that point to both. Anything already in it stays as it is, and a setting of yours wins over Prowler's.
+
+Some things are weaker there than in the built-in editor:
+
+- Only a few kinds of mistake show unless a script starts with `--!strict`. The Console still warns of the others when you save.
+- With `--!strict`, setting an enum property to a name, such as `light.BakeMode = "Realtime"`, shows as a mistake though it works. Use the enum's own value instead.
+- Functions with more than six overloads don't list them, and types from the libraries under the engine aren't known.
+
 ## Performance
 
 Luau is slower than C#, mostly because of calls into the engine, but ordinary gameplay scripts fit easily in a frame. These are small tests in an optimised build without the editor, on a Ryzen 5 5600X:

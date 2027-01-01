@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 
 using Prowl.Editor.Core;
 using Prowl.Editor.Importers;
+using Prowl.Editor.Projects;
 using Prowl.Editor.Projects.Scripting;
 using Prowl.Ember;
 using Prowl.Runtime;
@@ -65,6 +66,7 @@ internal static class LuauProblems
                 });
                 IReadOnlyList<LuauDiagnostic> found = scripts.Count == 0 ? [] : Check(scripts);
                 EditorApplication.RunOnMainThread(() => Show(found));
+                if (scripts.Count > 0 && IsCurrent() && Project.Current is { } project) LuauLanguageServer.Update(project.RootPath);
             }
             while (IsCurrent() && handled != Volatile.Read(ref s_requests));
         }
