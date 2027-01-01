@@ -413,5 +413,16 @@ public class LuauEditorTests : EditorTestHarness
         Assert.Single(_errors);
     }
 
+    // A function of the script follows, so this reads as a type with the script's name. That crashed the editor.
+    [Theory]
+    [InlineData("type")]
+    [InlineData("export type ")]
+    [InlineData("type function")]
+    public void Checker_ReadsATypeBeingWrittenAboveAFunction(string written)
+    {
+        string above = written.EndsWith("function", StringComparison.Ordinal) ? "Checked()\nend" : "";
+        Assert.Empty(Mistakes($"local Checked = {{}}\nChecked.Properties = {{ speed = 1 }}\n{written} {above}\nfunction Checked:Start()\n\tself.speed = 2\nend\nreturn Checked"));
+    }
+
     #endregion
 }

@@ -442,6 +442,8 @@ struct Checker : FileResolver, ConfigResolver
             }
             else if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
                 type_names.insert(alias->name.value);
+            else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
+                type_names.insert(function->name.value); // So is `type` above `function Script:Start()`, while one is being written
         }
         if (!parsed.errors.empty())
         {
