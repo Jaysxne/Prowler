@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 
 using Prowl.Editor.Core;
 using Prowl.Editor.Importers;
+using Prowl.Editor.Projects.Scripting;
 using Prowl.Ember;
 using Prowl.Runtime;
 using Prowl.Runtime.Luau;
@@ -51,10 +52,16 @@ internal static class LuauProblems
         {
             do
             {
-                await Task.Delay(SettleMilliseconds);
+                // Scripts often change along with the C# they use, which has to be compiled before they can be told wrong.
+                do await Task.Delay(SettleMilliseconds);
+                while (IsCurrent() && (ScriptAssemblyManager.IsCompiling || EditorAssetBackend.Instance == null));
                 handled = Volatile.Read(ref s_requests);
                 List<Script> scripts = [];
-                EditorApplication.RunOnMainThread(() => scripts = Collect());
+                EditorApplication.RunOnMainThread(() =>
+                {
+                    if (IsCurrent()) LuauImporter.Watch(); // There were no assets to watch yet when the project opened
+                    scripts = Collect();
+                });
                 IReadOnlyList<LuauDiagnostic> found = scripts.Count == 0 ? [] : Check(scripts);
                 EditorApplication.RunOnMainThread(() => Show(found));
             }
