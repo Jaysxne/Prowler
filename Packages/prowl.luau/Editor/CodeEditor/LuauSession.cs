@@ -102,12 +102,14 @@ internal sealed partial class LuauSession : CodeLanguageSession
             return items.Count == 0 ? null : new CodeCompletionList { Items = items, SpanStart = start };
         }
 
-        foreach (LuauSuggestion suggestion in found.Where(IsWorthShowing))
+        // Once for them all, as asking goes over every assembly there is.
+        IReadOnlyDictionary<string, Type> types = LuauTypes.All();
+        foreach (LuauSuggestion suggestion in found.Where(suggestion => IsWorthShowing(suggestion, types)))
             items.Add(new CodeCompletionItem
             {
                 Label = suggestion.Name,
                 Detail = suggestion.Gives.Length == 0 ? null : suggestion.Gives,
-                Kind = KindOf(suggestion),
+                Kind = KindOf(suggestion, types),
                 CommitCharacters = suggestion.Kind is LuauSuggestionKind.Keyword or LuauSuggestionKind.Text ? "" : CommitCharacters,
                 Data = new Choice(suggestion, IsCallback: false),
             });
@@ -116,9 +118,9 @@ internal sealed partial class LuauSession : CodeLanguageSession
 
     // Scripts can use every type of the libraries under the engine too, which are thousands and hardly ever wanted. Luau also
     // has type functions, with the names of operators.
-    private static bool IsWorthShowing(LuauSuggestion suggestion) => suggestion.Kind switch
+    private static bool IsWorthShowing(LuauSuggestion suggestion, IReadOnlyDictionary<string, Type> types) => suggestion.Kind switch
     {
-        LuauSuggestionKind.Local => suggestion.Gives != "any" || !LuauTypes.All().ContainsKey(suggestion.Name),
+        LuauSuggestionKind.Local => suggestion.Gives != "any" || !types.ContainsKey(suggestion.Name),
         LuauSuggestionKind.Type => !char.IsAsciiLetterLower(suggestion.Name[0]) || suggestion.Name is "any" or "boolean" or "buffer" or "nil" or "number" or "string" or "thread" or "unknown",
         _ => true,
     };
@@ -235,16 +237,16 @@ internal sealed partial class LuauSession : CodeLanguageSession
     private static CodeTokenKind TokenKindOf(Type type)
         => type.IsEnum ? CodeTokenKind.Enum : type.IsValueType ? CodeTokenKind.Struct : type.IsInterface ? CodeTokenKind.Interface : CodeTokenKind.Class;
 
-    private static CodeSymbolKind KindOf(LuauSuggestion suggestion) => suggestion.Kind switch
+    private static CodeSymbolKind KindOf(LuauSuggestion suggestion, IReadOnlyDictionary<string, Type> types) => suggestion.Kind switch
     {
         LuauSuggestionKind.Function => CodeSymbolKind.Method,
         LuauSuggestionKind.Event => CodeSymbolKind.Event,
-        LuauSuggestionKind.Class or LuauSuggestionKind.Type => !LuauTypes.All().TryGetValue(suggestion.Name, out Type? type) ? CodeSymbolKind.Class
+        LuauSuggestionKind.Class or LuauSuggestionKind.Type => !types.TryGetValue(suggestion.Name, out Type? type) ? CodeSymbolKind.Class
             : type.IsEnum ? CodeSymbolKind.Enum : type.IsValueType ? CodeSymbolKind.Struct : type.IsInterface ? CodeSymbolKind.Interface : CodeSymbolKind.Class,
         LuauSuggestionKind.Local => CodeSymbolKind.Local,
         LuauSuggestionKind.Keyword => CodeSymbolKind.Keyword,
         LuauSuggestionKind.Text => CodeSymbolKind.Text,
-        _ => LuauTypes.All().TryGetValue(suggestion.Gives, out Type? given) && given.IsEnum && Enum.IsDefined(given, suggestion.Name) ? CodeSymbolKind.EnumMember : CodeSymbolKind.Property,
+        _ => types.TryGetValue(suggestion.Gives, out Type? given) && given.IsEnum && Enum.IsDefined(given, suggestion.Name) ? CodeSymbolKind.EnumMember : CodeSymbolKind.Property,
     };
 
     #endregion

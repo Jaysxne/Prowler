@@ -6,6 +6,7 @@ using Prowl.Editor.GUI.ScriptEditor;
 using Prowl.Editor.Importers;
 using Prowl.Editor.Luau;
 using Prowl.OrigamiUI;
+using Prowl.Runtime;
 
 using Xunit;
 
@@ -56,6 +57,23 @@ public class LuauCodeEditorTests : EditorTestHarness
             if (mistake == null) Assert.Empty(found);
             else Assert.StartsWith("Warning [" + mistake, Assert.Single(found));
         }
+    }
+
+    // Going over the assemblies for each of thousands of suggestions took seconds.
+    [Fact]
+    public async Task Completion_DoesNotGoOverTheAssembliesForEachSuggestion()
+    {
+        await Complete("G|");
+        int asked = 0;
+        Func<IEnumerable<System.Reflection.Assembly>> source = RuntimeUtils.AssemblySource;
+        try
+        {
+            RuntimeUtils.AssemblySource = () => { Interlocked.Increment(ref asked); return source(); };
+            (_, _, CodeCompletionList? list) = await Complete("G|");
+            Assert.True(list!.Items.Count > 1000);
+        }
+        finally { RuntimeUtils.AssemblySource = source; }
+        Assert.InRange(asked, 1, 20);
     }
 
     #region Written form

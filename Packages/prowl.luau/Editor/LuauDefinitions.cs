@@ -77,7 +77,14 @@ internal sealed class LuauDefinitions
         .Where(member => member is not (MethodBase { IsSpecialName: true } or ConstructorInfo or Type)).Select(member => member.Name).Append("Component").Distinct();
 
     /// <summary>The names scripts can use for a type of value, leaving out types that only have functions.</summary>
-    public IEnumerable<string> TypeNames => _names.Where(pair => !IsStatic(pair.Key) && LuauTypes.All().GetValueOrDefault(pair.Value) == pair.Key).Select(pair => pair.Value);
+    public IEnumerable<string> TypeNames
+    {
+        get
+        {
+            IReadOnlyDictionary<string, Type> types = LuauTypes.All();
+            return _names.Where(pair => !IsStatic(pair.Key) && types.GetValueOrDefault(pair.Value) == pair.Key).Select(pair => pair.Value);
+        }
+    }
 
     /// <summary>Writes the definitions of every type scripts can name now. Takes a while, and can run on any thread.</summary>
     /// <param name="isPortable">
