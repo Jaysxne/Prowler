@@ -58,6 +58,7 @@ namespace Prowl.Networking.Codegen
 
             AssemblyDefinition assembly = context.Module.Assembly;
             var messages = new PostProcessor().Process(compiled, assembly);
+            MatchRuntimeVersion(context.Module, target.References);
 
             foreach (var message in messages)
             {
@@ -66,6 +67,20 @@ namespace Prowl.Networking.Codegen
                     ? new WeaveDiagnostic(error, message.MessageData)
                     : new WeaveDiagnostic(error, message.MessageData, message.File, message.Line, message.Column));
             }
+        }
+
+        /// <summary>
+        /// References the weaver adds name the build of the package it was made with. A project compiles the package
+        /// itself, under another version, and only that one can be loaded.
+        /// </summary>
+        internal static void MatchRuntimeVersion(ModuleDefinition module, IEnumerable<string> references)
+        {
+            string path = references.FirstOrDefault(r => Path.GetFileNameWithoutExtension(r).Equals(RuntimeAssembly, StringComparison.OrdinalIgnoreCase));
+            if (path == null) return;
+
+            Version version = System.Reflection.AssemblyName.GetAssemblyName(path).Version;
+            foreach (AssemblyNameReference reference in module.AssemblyReferences.Where(r => r.Name == RuntimeAssembly))
+                reference.Version = version;
         }
     }
 }

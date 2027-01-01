@@ -55,6 +55,27 @@ public class PackageWeaverTests : EditorTestHarness
         Assert.Contains(PackageWeavers.For(Project, EditorOnlyPackages.Read(Project), "Editor", editorUnit: true, []).Weavers, w => !IsBuiltIn(w));
     }
 
+    // A project compiles the networking package under another version than the one its weaver was built with.
+    [Fact]
+    public void NetworkingWeaver_RefersToTheProjectsBuildOfThePackage()
+    {
+        string weaver = Path.Combine(SourceRoot(), "Packages", "prowl.networking", "Weavers", "Prowl.Networking.Weaver.dll");
+        string built = Path.Combine(Project.RootPath, "Prowl.Networking.dll");
+        File.WriteAllBytes(built, WeaverTestBase.Emit("Prowl.Networking", "public class Net { }"));
+
+        using var module = Mono.Cecil.ModuleDefinition.CreateModule("Game", Mono.Cecil.ModuleKind.Dll);
+        module.AssemblyReferences.Add(new Mono.Cecil.AssemblyNameReference("Prowl.Networking", new Version(4, 1, 0, 0)));
+        module.AssemblyReferences.Add(new Mono.Cecil.AssemblyNameReference("Prowl.Runtime", new Version(4, 1, 0, 0)));
+        System.Reflection.Assembly.LoadFrom(weaver).GetType("Prowl.Networking.Codegen.NetworkingWeaver", throwOnError: true)!
+            .GetMethod("MatchRuntimeVersion", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(null, [module, new[] { built }]);
+
+        Assert.Equal(new Version(0, 0, 0, 0), module.AssemblyReferences.Single(r => r.Name == "Prowl.Networking").Version);
+        Assert.Equal(new Version(4, 1, 0, 0), module.AssemblyReferences.Single(r => r.Name == "Prowl.Runtime").Version);
+    }
+
+    private static string SourceRoot([System.Runtime.CompilerServices.CallerFilePath] string file = "") => Path.GetDirectoryName(Path.GetDirectoryName(file))!;
+
     // Two weavers share an assembly name, or a type name as Fody's ModuleWeaver does: both still run.
     [Theory]
     [InlineData(true)]
