@@ -17,14 +17,20 @@ public sealed class LuauProperty
     /// <summary>The name, as the script reads it from self.</summary>
     public string Name = "";
 
-    /// <summary>The full name of the type it holds.</summary>
+    /// <summary>The full name of the type it holds, or holds a list of.</summary>
     public string TypeName = "";
 
-    /// <summary>What it is until set. Null for a reference.</summary>
+    /// <summary>Whether it holds a list, written as <c>{ GameObject }</c>.</summary>
+    public bool IsList;
+
+    /// <summary>What it is until set. Null for a reference, and for a list, which is empty until then.</summary>
     public object? Default;
 
-    /// <summary>The type it holds, or null if there is no such type any more.</summary>
-    public Type? Type => TypeName switch
+    /// <summary>The type it holds, a <see cref="List{T}"/> for a list. Null if there is no such type any more.</summary>
+    public Type? Type => ItemType is { } type && IsList ? typeof(List<>).MakeGenericType(type) : ItemType;
+
+    /// <summary>The type it holds, or that its list does.</summary>
+    public Type? ItemType => TypeName switch
     {
         "number" => typeof(double),
         "string" => typeof(string),
@@ -33,7 +39,7 @@ public sealed class LuauProperty
     };
 
     /// <summary>Whether it refers to an object or asset rather than holding a value.</summary>
-    public bool IsReference => Type is { } type && typeof(EngineObject).IsAssignableFrom(type);
+    public bool IsReference => !IsList && ItemType is { } type && typeof(EngineObject).IsAssignableFrom(type);
 }
 
 /// <summary>Another script that one requires, by the name it uses.</summary>
@@ -138,7 +144,12 @@ public sealed partial class LuauScriptAsset : Asset, ILuauHost
             if (vm.Bootstrap("module", null, "") is not LuauTable declared || vm.Bootstrap("properties", null, declared) is not LuauTable properties) return;
 
             foreach (string name in vm.Keys(properties))
-                if (Describe(name, properties[name]) is { } property) _properties.Add(property);
+            {
+                object? item = vm.Bootstrap("item", null, properties, name);
+                if (Describe(name, item ?? properties[name]) is not { } property) continue;
+                property.IsList = item != null;
+                _properties.Add(property);
+            }
 
             // A table keeps no order, so the source gives it.
             int start = Math.Max(0, _source.IndexOf("Properties", StringComparison.Ordinal));
@@ -162,7 +173,7 @@ public sealed partial class LuauScriptAsset : Asset, ILuauHost
         bool => new LuauProperty { Name = name, TypeName = "boolean", Default = value },
         Type type when typeof(EngineObject).IsAssignableFrom(type) => new LuauProperty { Name = name, TypeName = type.FullName!.Replace('+', '.') },
         ValueType when LuauTypes.IsAllowed(value.GetType()) => new LuauProperty { Name = name, TypeName = value.GetType().FullName!.Replace('+', '.'), Default = value },
-        _ => null, // Tables and the like start out as the script says, and have nothing to edit them with
+        _ => null, // Other tables and the like start out as the script says, and have nothing to edit them with
     };
 
     string? ILuauHost.ResolveModule(string requester, string name, out string error)

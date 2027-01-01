@@ -23,6 +23,9 @@ Engine features that live in their own package. `prowl.ocean` (runtime) and `pro
 - The packages an editor carries hold their dlls, built with that editor, so a new project doesn't compile them.
   The version it carries always comes from the editor itself. Any other version is downloaded and compiled
   once, and so is a carried package that references one. To edit a default package, give it another source.
+- A package put into the project by hand or with **Copy Package from Disk** is the project's own. When the editor carries a newer
+  version than its `hotfix` or `version` says, opening the project offers to replace it. The old files are kept in
+  `Library/PackageBackups`, and the package then updates like the other defaults.
 - Updating a package also updates the default packages that can't stay at their version beside it.
 - **Stay on this version** in the Package Manager stops updates being offered. Choosing a version turns it
   on; turning it off follows updates again, moving to this engine's version if the kept one doesn't support it.

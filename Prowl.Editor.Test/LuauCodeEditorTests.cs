@@ -126,10 +126,10 @@ public class LuauCodeEditorTests : EditorTestHarness
     [Fact]
     public async Task Properties_HaveTheirTypes_BeforeTheyAreSaved()
     {
-        string listed = Listed.Replace("\tspeed", "\tobj = GameObject,\n\tkey = KeyCode.Space,\n\tother = Nothing.Known,\n\tspeed", StringComparison.Ordinal);
+        string listed = Listed.Replace("\tspeed", "\tobj = GameObject,\n\tall = { GameObject },\n\tnumbers = { 1 },\n\tkey = KeyCode.Space,\n\tother = Nothing.Known,\n\tspeed", StringComparison.Ordinal);
         (CodeLanguageSession session, _, CodeCompletionList? list) = await Complete("self.|", listed, "\nend\nreturn Person");
         session.Dispose();
-        Assert.Equal(["GameObject", "KeyCode", "Float3", "number", "Color", "any"], TypesOf(list, "obj", "key", "place", "speed", "tint", "other"));
+        Assert.Equal(["GameObject", "{GameObject}", "any", "KeyCode", "Float3", "number", "Color", "any"], TypesOf(list, "obj", "all", "numbers", "key", "place", "speed", "tint", "other"));
 
         // A type of the script's own by the same name is another one.
         (session, _, list) = await Complete("self.|", "type Color = { red: number }\n" + listed, "\nend\nreturn Person");

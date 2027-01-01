@@ -38,16 +38,28 @@ public sealed class EditorPackageHost : IPackageHost
         s_lastBlock = PackageBlock.None;
         s_nextCheck = DateTime.UtcNow;
         s_check = null;
-        s_coreUpdatesOffered = false;
+        s_coreUpdatesOffered = s_openChecked = false;
         s_askedAbout.Clear();
         s_chainRestores.Clear();
         lock (s_failuresTold) s_failuresTold.Clear();
         return manager;
     }
 
-    private static bool s_coreUpdatesOffered;
+    private static bool s_coreUpdatesOffered, s_openChecked;
 
-    /// <summary>Offers the core updates found by the Package Manager's checks, once per opened project.</summary>
+    // What is known without asking anyone: updates found last time, and packages this editor carries newer. Waits for the
+    // project to be open and nothing else to be asked.
+    private static void OfferOnOpen(PackageManager manager)
+    {
+        if (s_openChecked || !s_openRestoreSettled || manager.IsBusy || manager.LoadError != null || Modal.IsOpen
+            || EditorApplication.Instance is not { SceneLoadPending: false }) return;
+        s_openChecked = true;
+        OfferCoreUpdates(manager);
+        // Nothing to offer yet, so the Package Manager's check may still find something.
+        if (!Modal.IsOpen) s_coreUpdatesOffered = false;
+    }
+
+    /// <summary>Offers the updates of Prowl's packages, once per opened project.</summary>
     internal static void OfferCoreUpdates(PackageManager manager)
     {
         if (s_coreUpdatesOffered || manager.IsBusy || Project.Current is not { } project) return;
@@ -56,22 +68,29 @@ public sealed class EditorPackageHost : IPackageHost
         IReadOnlyList<CoreUpdate> updates = pending.Pending(manager.Packages);
         if (updates.Count == 0) return;
 
+        bool hasNative = updates.Any(u => manager.Find(u.Name)?.Folder is { } folder && HasNative(folder));
         DialogModal? dialog = null;
         dialog = Origami.Dialog(Loc.Get("pkg.core_title"), paper =>
         {
             GUI.Panels.PackageDialogs.Paragraph(paper, "pkd_core_body", Loc.Get("pkg.core_body"), Theming.EditorTheme.Ink500);
             for (int i = 0; i < updates.Count; i++)
                 GUI.Panels.PackageDialogs.Note(paper, $"pkd_core{i}", Theming.EditorIcons.CircleArrowUp, Theming.EditorTheme.Ink400,
-                    $"{manager.Find(updates[i].Name)?.Title ?? updates[i].Name}: {updates[i].From} -> {updates[i].To}");
+                    Loc.Get("pkg.core_line", new { title = manager.Find(updates[i].Name)?.Title ?? updates[i].Name,
+                        from = updates[i].From.Length > 0 ? Plain(updates[i].From) : Loc.Get("pkg.core_own_copy"), to = Plain(updates[i].To) }));
+            if (updates.Any(u => u.ReplacesCopy))
+                GUI.Panels.PackageDialogs.Paragraph(paper, "pkd_core_copy", Loc.Get("pkg.core_copy_body"), Theming.EditorTheme.Ink500);
+            if (hasNative) GUI.Panels.PackageDialogs.Paragraph(paper, "pkd_core_restart", Loc.Get("pkg.core_restart"), Theming.EditorTheme.Ink500);
         }, 460);
         dialog.Button(Loc.Get("pkg.core_update"), () =>
         {
             Modal.Remove(dialog!);
-            foreach (CoreUpdate update in updates) manager.Update(update.Name, update.To);
+            Apply(manager, updates);
         }, OrigamiVariant.Primary);
-        dialog.Button(Loc.Get("pkg.core_notes"), () =>
+        // A build of a working copy was never released, so there is no page about it.
+        CoreUpdate[] released = [.. updates.Where(u => !BundledPackages.IsSourceBuild(u.To))];
+        if (released.Length > 0) dialog.Button(Loc.Get("pkg.core_notes"), () =>
         {
-            foreach (CoreUpdate update in updates)
+            foreach (CoreUpdate update in released)
                 Utils.EditorUtils.OpenUrl($"https://github.com/{ProwlSource.Repository}/releases/tag/{Uri.EscapeDataString($"pkg/{update.Name}/{update.To}")}");
         });
         dialog.Button(Loc.Get("pkg.core_skip"), () =>
@@ -81,6 +100,17 @@ public sealed class EditorPackageHost : IPackageHost
         });
         dialog.Button(Loc.Get("pkg.core_later"), () => Modal.Remove(dialog!));
     }
+
+    internal static PackageOperation[] Apply(PackageManager manager, IEnumerable<CoreUpdate> updates)
+        => [.. updates.Select(update => update.ReplacesCopy ? manager.ReplaceCopy(update.Name) : manager.Update(update.Name, update.To))];
+
+    private static bool HasNative(string folder)
+    {
+        try { return Directory.Exists(folder) && Directory.EnumerateDirectories(folder, "native", SearchOption.AllDirectories).Any(d => Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(d))) == "runtimes"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private static string Plain(string version) => version.Split('+')[0];
 
     private static readonly HashSet<string> s_chainRestores = new(StringComparer.OrdinalIgnoreCase);
 
@@ -168,6 +198,8 @@ public sealed class EditorPackageHost : IPackageHost
             foreach (string name in broken) s_chainRestores.Add(name);
             if (broken.Length > 0) manager.RestoreMissing(origin: OperationOrigin.ChainRestore, names: broken);
         }
+
+        OfferOnOpen(manager);
 
         lock (s_failuresTold)
             s_failuresTold.RemoveWhere(n => manager.Find(n) is not { } p || !OutOfLine(manager, p));

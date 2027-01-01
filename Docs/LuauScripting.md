@@ -35,7 +35,7 @@ The package looks up C# members in the loaded code while running, so there is no
 local Spinner = {}
 
 -- Shown in the inspector, and set per object
-Spinner.Properties = { speed = 90, target = GameObject }
+Spinner.Properties = { speed = 90, target = GameObject, enemies = { GameObject } }
 
 function Spinner:Start()
 	self.angle = 0
@@ -50,6 +50,7 @@ return Spinner
 ```
 
 - **Lifecycle:** Prowler calls `Start`, `Update(dt)`, `FixedUpdate(dt)`, `OnCollisionBegin` and the other usual functions on the returned table.
+- **Properties:** a value such as `90` starts as that, `GameObject` is an empty reference to one, and `{ GameObject }` is a list of them. Any component, asset or your own C# component works in place of `GameObject`. The Inspector only accepts that type. On `self`, a list is an ordinary table without gaps, so `for _, enemy in self.enemies do` works, and places left empty in the Inspector are skipped.
 - **Engine access:** C# types are globals by name, such as `Input` and `Scene`. Make objects with `Type.new(...)`.
 - **Events:** `object.Event:Connect(fn)` returns a connection with a `Disconnect()` method. Connections also end with the script.
 - **Familiar Luau:** `task.wait`, `task.spawn` and `require` are available.
@@ -98,7 +99,7 @@ Luau files open in the built-in script editor, in the same tabs as C#, when it i
 
 - Syntax highlighting, folding and automatic indenting.
 - Mistakes underlined as you type, from the type checker, including in text you haven't saved.
-- Autocomplete for the engine, your C# classes, required modules, and the script's own properties and functions. A property has its type as soon as it is written: after `target = GameObject`, `self.target` is a `GameObject`. One that only running the script can tell, such as the result of a function of yours, gets it when the script is saved. After `function Player:` it offers the functions the engine calls, such as `Update`. Choosing a method after a dot changes the dot to a colon.
+- Autocomplete for the engine, your C# classes, required modules, and the script's own properties and functions. A property has its type as soon as it is written: after `target = GameObject`, `self.target` is a `GameObject`, and after `enemies = { GameObject }`, `self.enemies` is a list of them. One that only running the script can tell, such as the result of a function of yours, gets it when the script is saved. After `function Player:` it offers the functions the engine calls, such as `Update`. Choosing a method after a dot changes the dot to a colon.
 - Types when you hover over a name.
 
 While a file has a syntax error, only the syntax error is shown. Renaming and finding references are only there for C#.

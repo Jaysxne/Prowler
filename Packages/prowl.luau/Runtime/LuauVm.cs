@@ -42,7 +42,7 @@ internal sealed unsafe partial class LuauVm
         Index, NewIndex, Namecall, Call, Equal, ToText, Length, Iterate, Step,
         Add, Subtract, Multiply, Divide, Modulo, Negate, Less, LessEqual,
         VectorIndex, VectorNewIndex, VectorNamecall,
-        FindType, Print, Warn, Report, ResolveModule, LoadModule, GetOwner, SetOwner, IsValid, Passes, Copy, IsType, GetScript,
+        FindType, Print, Warn, Report, ResolveModule, LoadModule, GetOwner, SetOwner, IsValid, Passes, Copy, IsType, IsObjectType, GetScript,
         Count,
     }
 
@@ -155,7 +155,7 @@ internal sealed unsafe partial class LuauVm
             ("findtype", Builtin.FindType), ("print", Builtin.Print), ("warn", Builtin.Warn), ("report", Builtin.Report),
             ("resolve", Builtin.ResolveModule), ("load", Builtin.LoadModule), ("getowner", Builtin.GetOwner),
             ("setowner", Builtin.SetOwner), ("isvalid", Builtin.IsValid), ("passes", Builtin.Passes), ("copy", Builtin.Copy),
-            ("istype", Builtin.IsType),
+            ("istype", Builtin.IsType), ("isobjecttype", Builtin.IsObjectType),
             ("getscript", Builtin.GetScript)])
             SetFunction(state, name, function);
 
@@ -370,6 +370,23 @@ internal sealed unsafe partial class LuauVm
         Push(state, value);
         pl_raw_set(state, -3);
         pl_set_top(state, top);
+    }
+
+    /// <summary>Makes a table that lists objects.</summary>
+    internal LuauTable NewList(IReadOnlyList<EngineObject> items)
+    {
+        nint state = _current;
+        Reserve(state, 4);
+        int top = pl_top(state);
+        pl_new_table(state, items.Count, 0);
+        for (int i = 0; i < items.Count; i++)
+        {
+            Push(state, items[i]);
+            pl_raw_set_index(state, top + 1, i + 1);
+        }
+        var table = new LuauTable(this, pl_ref(state, top + 1));
+        pl_set_top(state, top);
+        return table;
     }
 
     internal object? GetItem(LuauTable table, int index)
@@ -658,6 +675,9 @@ internal sealed unsafe partial class LuauVm
                 return 1;
             case Builtin.IsType:
                 pl_push_boolean(state, ObjectAt(state, 1) is LuauTypeRef ? 1 : 0);
+                return 1;
+            case Builtin.IsObjectType:
+                pl_push_boolean(state, ObjectAt(state, 1) is LuauTypeRef listed && typeof(EngineObject).IsAssignableFrom(listed.Type) ? 1 : 0);
                 return 1;
             case Builtin.GetScript: return GetScript(state);
 

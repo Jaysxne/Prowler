@@ -89,7 +89,11 @@ internal sealed class LuauInstance
     }
 
     public void Apply(LuauPropertyValue value)
-        => Table[value.Name] = ReferenceEquals(value.Reference, null) ? System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue(value.Value) : value.Reference;
+    {
+        if (!_owner.Fits(value)) return; // The script has since made it a list, or no longer one
+        Table[value.Name] = value.References != null ? Vm.NewList(_owner.Filled(value))
+            : ReferenceEquals(value.Reference, null) ? System.Runtime.CompilerServices.RuntimeHelpers.GetObjectValue(value.Value) : value.Reference;
+    }
 
     /// <summary>Calls a function directly, for ones run too often to give each call a thread. They can't wait.</summary>
     public void Run(LuauCallback callback, double? seconds, object? argument)

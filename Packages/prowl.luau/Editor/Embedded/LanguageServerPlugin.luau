@@ -53,6 +53,8 @@ local function typeOf(value: string, code: string): string
 	if string.find(value, "^%-?[%d%.]") then return "number" end
 	if string.find(value, "^[\"'`%[]") then return "string" end
 	if value == "true" or value == "false" then return "boolean" end
+	local item = string.match(value, "^{%s*(" .. Name .. ")%s*[,;]?%s*}$")
+	if item then return if Types[item] and typeOf(item, code) == item then `\{ {item} \}` else "any" end
 	local first = string.match(value, "^" .. Name)
 	if not first or not Types[first] or string.find(code, "local%s+" .. first .. "%f[^%w_]") then return "any" end
 	if first == value then return first end

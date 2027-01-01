@@ -316,11 +316,22 @@ local function is_type(value)
 	return type(value) == "userdata" and host.istype(value)
 end
 
+-- The type in a table with nothing else, as in `{ GameObject }`: what a list holds.
+local function item_type(value)
+	if type(value) ~= "table" or getmetatable(value) ~= nil then return nil end
+	local item = rawget(value, 1)
+	return if type(item) == "userdata" and host.isobjecttype(item) and next(value, (next(value))) == nil then item else nil
+end
+
+function exports.item(properties, name)
+	return item_type(properties[name])
+end
+
 local function add_properties(self, class)
 	for name, value in exports.properties(class) or {} do
 		-- A type says what the property holds, and there is none of it until one is picked.
 		if rawget(self, name) == nil and not is_type(value) then
-			rawset(self, name, copy(value))
+			rawset(self, name, if item_type(value) then {} else copy(value))
 		end
 	end
 end

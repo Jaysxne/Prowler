@@ -4,6 +4,7 @@
 using System.Reflection;
 
 using Prowl.Editor.Importers;
+using Prowl.Editor.Inspector;
 using Prowl.Editor.Luau;
 using Prowl.Editor.Packages;
 using Prowl.Editor.Projects.Scripting;
@@ -176,15 +177,31 @@ public class LuauEditorTests : EditorTestHarness
     }
 
     [Fact]
+    public void APlaceAddedToAList_IsLeftEmpty()
+    {
+        foreach (EngineObject made in (EngineObject[])[new GameObject(), new PointLight(), new Material()])
+        {
+            var target = new GameObject("Target");
+            List<EngineObject?> list = [target, made];
+            LuauScriptEditor.LeaveAddedEmpty(list, before: 2);
+            Assert.Equal([target, made], list);
+            LuauScriptEditor.LeaveAddedEmpty(list, before: 1);
+            Assert.Equal([target, null], list);
+            Assert.True(made.IsDisposed && !target.IsDisposed);
+        }
+    }
+
+    [Fact]
     public void SceneFile_KeepsScriptAndProperties()
     {
-        Guid guid = Write("Spin.luau", "local T = {}\nT.Properties = { speed = 1, target = GameObject }\nreturn T");
+        Guid guid = Write("Spin.luau", "local T = {}\nT.Properties = { speed = 1, target = GameObject, all = { GameObject } }\nreturn T");
         var scene = new Scene(SceneMode.Edit);
         GameObject go = new("Spinner"), target = new("Target");
         LuauScript script = go.AddComponent<LuauScript>();
         script.Script = Load<LuauScriptAsset>(guid);
         script.Set("speed", 8d);
         script.Set("target", target);
+        script.Set("all", new[] { target, go });
         scene.Add(go);
         scene.Add(target);
         Guid sceneGuid = CreateSceneAsset(scene);
@@ -196,6 +213,7 @@ public class LuauEditorTests : EditorTestHarness
         Assert.Equal(8d, loaded.Get("speed"));
         Assert.Equal("Target", ((GameObject)loaded.Get("target")!).Name);
         Assert.Same(Scene.Main, ((GameObject)loaded.Get("target")!).Scene);
+        Assert.Equal([(GameObject)loaded.Get("target")!, loaded.GameObject], (List<GameObject>)loaded.Get("all")!);
         Assert.Empty(_errors);
     }
 
@@ -324,7 +342,7 @@ public class LuauEditorTests : EditorTestHarness
     {
         Assert.Empty(Mistakes("""
             local Player = {}
-            Player.Properties = { speed = 90, tint = Color.new(1, 0, 0, 1), target = GameObject }
+            Player.Properties = { speed = 90, tint = Color.new(1, 0, 0, 1), target = GameObject, enemies = { GameObject } }
             shots = 0
 
             local function aim(player) player.aimed = true end
@@ -332,6 +350,9 @@ public class LuauEditorTests : EditorTestHarness
             function Player:Start()
                 self.angle = 0
                 self.seen = {}
+                for _, enemy in self.enemies do print(enemy.Name, enemy.Transform.Position) end
+                table.insert(self.enemies, self.target)
+                print(#self.enemies, self.enemies[1].Name)
                 aim(self)
                 task.wait(1)
                 print(self.GameObject.Name, self.tint.R, self.aimed)
@@ -372,6 +393,7 @@ public class LuauEditorTests : EditorTestHarness
     [InlineData("self.Transfrom.Position = Float3.Zero", "Checked has no Transfrom. Did you mean Transform?")]
     [InlineData("self.Transform.Position = 5", "Expected this to be Float3, but got number")]
     [InlineData("self.Transform = nil", "Checked.Transform can't be set")]
+    [InlineData("for _, enemy in self.enemies do print(enemy.Nmae) end", "GameObject has no Nmae. Did you mean Name?")]
     [InlineData("self.Transform:Rotat()", "Transform has no Rotat. Did you mean Rotate?")]
     [InlineData("print(self.sped)", "Checked has no sped. Did you mean speed?")]
     [InlineData("self.GameObject:AddComponent(PointLight).Intesity = 3", "PointLight has no Intesity. Did you mean Intensity?")]
@@ -381,7 +403,7 @@ public class LuauEditorTests : EditorTestHarness
     [InlineData("local x = self.Transform.Position + 'a'", "Float3 and string")]
     public void Checker_FindsMistakes(string line, string message)
     {
-        string mistake = Assert.Single(Mistakes($"local Checked = {{}}\nChecked.Properties = {{ speed = 1 }}\nfunction Checked:Update(dt)\n\t{line}\nend\nreturn Checked"));
+        string mistake = Assert.Single(Mistakes($"local Checked = {{}}\nChecked.Properties = {{ speed = 1, enemies = {{ GameObject }} }}\nfunction Checked:Update(dt)\n\t{line}\nend\nreturn Checked"));
         Assert.StartsWith("4: ", mistake);
         Assert.Contains(message, mistake);
     }

@@ -143,13 +143,17 @@ internal sealed class LuauDefinitions
     }
 
     /// <summary>The Luau type of one of a script's properties, or null when it isn't known.</summary>
-    public string? PropertyType(LuauProperty property) => property.TypeName switch
+    public string? PropertyType(LuauProperty property)
     {
-        "number" or "string" or "boolean" => property.TypeName,
-        _ => property.Type is not { } type ? null
-            : type == typeof(double) ? "number"
-            : _names.GetValueOrDefault(type),
-    };
+        string? type = property.TypeName switch
+        {
+            "number" or "string" or "boolean" => property.TypeName,
+            _ => property.ItemType is not { } item ? null
+                : item == typeof(double) ? "number"
+                : _names.GetValueOrDefault(item),
+        };
+        return type != null && property.IsList ? $"{{{type}}}" : type;
+    }
 
     // Nil for a callback that is given nothing.
     private string CallbackArgument(string name) => name switch

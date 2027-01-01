@@ -388,9 +388,18 @@ struct Checker : FileResolver, ConfigResolver
     }
 
     // The name of the type of a value, as far as the value alone says it. One of the engine's types that is listed in
-    // Properties stands for an object of it.
+    // Properties stands for an object of it, and alone in a table for a list of them.
     std::string value_type(AstExpr* value, const std::set<std::string>& own, bool is_property)
     {
+        if (AstExprTable* table = is_property ? value->as<AstExprTable>() : nullptr)
+        {
+            if (table->items.size != 1 || table->items.data[0].kind != AstExprTable::Item::List) return kAny;
+            AstExpr* item = table->items.data[0].value;
+            std::optional<TypeId> type = engine_type(item, own);
+            const ExternType* as_value = type ? extern_of(*type) : nullptr;
+            std::string name = as_value && classes.count(as_value) ? value_type(item, own, true) : kAny;
+            return name == kAny ? kAny : "{" + name + "}";
+        }
         std::string literal = literal_type(value);
         std::optional<TypeId> type = literal == kAny ? engine_type(value, own) : std::nullopt;
         if (!type) return literal;
@@ -566,7 +575,7 @@ struct Checker : FileResolver, ConfigResolver
         }
         for (const auto& [field, type] : listed) fields[field] = type;
         for (auto& [field, type] : fields)
-            if (own_types.count(type)) type = kAny; // The script means another type by that name
+            if (own_types.count(type[0] == '{' ? type.substr(1, type.size() - 2) : type)) type = kAny; // The script means another type by that name
 
         // Named after the script, as errors show it. The checker's types and values have separate names.
         std::string self = script->name.value;
