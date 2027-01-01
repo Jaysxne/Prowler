@@ -1,12 +1,15 @@
-﻿<img src="https://i.imgur.com/qoJ4RTS.png" width="100%" alt="Prowl logo image">
+﻿<p align="center">
+  <img src="Prowl.Editor/Resources/prowl-icon.png" width="160" alt="Prowler logo">
+</p>
 
-![Github top languages](https://img.shields.io/github/languages/top/ProwlEngine/Prowl)
-[![GitHub version](https://img.shields.io/github/v/release/ProwlEngine/Prowl?include_prereleases&style=flat-square)](https://github.com/ProwlEngine/Prowl/releases)
-[![GitHub license](https://img.shields.io/github/license/ProwlEngine/Prowl?style=flat-square)](https://github.com/ProwlEngine/Prowl/blob/main/LICENSE.txt)
-[![GitHub issues](https://img.shields.io/github/issues/ProwlEngine/Prowl?style=flat-square)](https://github.com/ProwlEngine/Prowl/issues)
-[![GitHub stars](https://img.shields.io/github/stars/ProwlEngine/Prowl?style=flat-square)](https://github.com/ProwlEngine/Prowl/stargazers)
-[![Discord](https://img.shields.io/discord/1151582593519722668?logo=discord
-)](https://discord.gg/BqnJ9Rn4sn)
+<h1 align="center">Prowler</h1>
+
+<p align="center">The <a href="https://github.com/ProwlEngine/Prowl">Prowl</a> game engine, with Luau scripting beside C#.</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Jaysxne/Prowler?style=flat-square" alt="License"></a>
+  <img src="https://img.shields.io/github/languages/top/Jaysxne/Prowler?style=flat-square" alt="Top language">
+</p>
 
 # <p align="center">🎮 An Open Source Unity-like Engine! 🎮</p>
 
@@ -25,15 +28,30 @@
 
 # <span align="center">📝 About The Project 📝
 
-Prowl is an open-source, **[MIT-licensed](https://github.com/ProwlEngine/Prowl/blob/main/LICENSE)** game engine developed in **pure C# in latest .NET**.
+Prowler is an open-source, **[MIT-licensed](LICENSE)** game engine in **C# on the latest .NET**, and a fork of [Prowl](https://github.com/ProwlEngine/Prowl). It keeps everything Prowl has, including an API that feels familiar to _Unity_ developers, and adds:
 
-It aims to provide a seamless transition for developers familiar with _Unity_ by maintaining a similar API while also following KISS and staying as small and customizable as possible.
+- **[Luau scripting](Docs/LuauScripting.md)** with the same engine API as C#, live reload, and access to your own C# classes.
+- **Type checking** with Luau's own solver, which knows the engine, its packages and your project.
 
-Prowl is currently in **1.0 Preview 5**, which brings a new Vulkan renderer, animation, navigation, VR and a rewritten asset system. Projects from earlier 1.0 previews are backed up and migrated automatically when opened (However this migration isnt gauranteed during Preview Releases always backup!). Until the final 1.0 release, further breaking changes are expected.
+```lua
+local Spinner = {}
+Spinner.Properties = { speed = 90 }
 
-### [<p align="center">Join our Discord server! 🎉</p>](https://discord.gg/BqnJ9Rn4sn)
+function Spinner:Start()
+	self.angle = 0
+end
 
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/R7B4280JI3)
+function Spinner:Update(dt)
+	self.angle += self.speed * dt
+	self.Transform.LocalEulerAngles = Float3.new(0, self.angle, 0)
+end
+
+return Spinner
+```
+
+Prowler is based on **Prowl 1.0 Preview 5**, so expect breaking changes until Prowl's final 1.0 release, and back up your projects. The code, packages and project files keep the `Prowl` name.
+
+The screenshots below are from Prowl.
 
 <img width="100%" alt="image 5" src="https://i.imgur.com/hDXtuv5.png" />
 
@@ -49,7 +67,7 @@ Prowl is currently in **1.0 Preview 5**, which brings a new Vulkan renderer, ani
     - Cross-Platform! Windows, Linux & Mac, for both the Editor and exported builds with Andriod under development!
     - Unity-like Editor & Scripting API
     - C# Scripting with .NET 11, compiled in process with Roslyn
-    - [Luau scripting](Packages/prowl.luau/README.md) beside C#, with live reload and type checking
+    - [Luau scripting](Docs/LuauScripting.md) beside C#, with live reload and type checking
     - GameObject & Component Architecture
     - **Prowl.Runtime works fully standalone from the Editor** - reference it directly and ship a game with zero Editor dependency
     - Custom Immediate Mode UI ([Paper](Anthology/Paper)), Editor built on top of [Origami](Anthology/Origami)
@@ -201,23 +219,16 @@ Prowl is currently in **1.0 Preview 5**, which brings a new Vulkan renderer, ani
 
 # <span align="center">🚀 Getting Started 🚀</span>
 
-Getting Prowl up and running is super easy!
+Prowler has no releases of its own yet, so build it from source.
 
 ### Prerequisites
 
 * [.NET 11](https://dotnet.microsoft.com/en-us/download/dotnet/11.0)
 * A GPU with Vulkan 1.2 support (macOS runs through MoltenVK)
 
-## Releases
-
-> **Note**: Prowl is now at **1.0 Preview 5**, grab it from the [Releases page](https://github.com/ProwlEngine/Prowl/releases).
-
-## Build from source
-
-
 ### Installation
 
-1. Clone the repo
+1. Clone the repo with `git clone -b luau-scripting https://github.com/Jaysxne/Prowler.git`
 2. Open `Prowl.slnx` with your editor ([Visual Studio](https://visualstudio.microsoft.com/), [VSCode](https://code.visualstudio.com/), [Rider](https://www.jetbrains.com/rider/), etc.)
 3. Build and run `Prowl.Editor`
 4. That's it! 😄 🎉
@@ -225,15 +236,19 @@ Getting Prowl up and running is super easy!
 
 # <span align="center">🤝 Contributing 🤝</span>
 
-Check our [Contributing guide](https://github.com/ProwlEngine/Prowl/blob/main/CONTRIBUTING.md) to see how to be part of this team.
+Most of this engine is made by the Prowl team. To help with the engine itself, see the [Prowl contributing guide](https://github.com/ProwlEngine/Prowl/blob/main/CONTRIBUTING.md).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 # <span align="center">🙏 Acknowledgments 🙏</span>
 
+- [Prowl](https://github.com/ProwlEngine/Prowl) and its contributors, who made the engine Prowler is built on.
+- [Luau](https://luau.org), the scripting language and type solver.
 - Hat tip to the creators of [Raylib](https://github.com/raysan5/raylib), While we are no longer based upon it, it has shaved off hours of development time getting the engine to a usable state.
 
 ## Contributors 🌟
+
+The people who made Prowl:
 
 <!-- readme: collaborators,contributors -start -->
 <table>
@@ -552,6 +567,7 @@ Check our [Contributing guide](https://github.com/ProwlEngine/Prowl/blob/main/CO
 
 ## Dependencies 📦
 
+- [Luau](https://github.com/luau-lang/luau) - Luau Scripting & Type Checking
 - [Silk.NET](https://github.com/dotnet/Silk.NET) - Windowing, Input & OpenXR Bindings
 - [Jitter Physics 2](https://github.com/notgiven688/jitterphysics2) - Physics Engine
 - [miniaudio](https://github.com/mackron/miniaudio) - Audio
@@ -577,14 +593,12 @@ Check our [Contributing guide](https://github.com/ProwlEngine/Prowl/blob/main/CO
 
 # <span align="center">📜 License 📜</span>
 
-Distributed under the MIT License. See [LICENSE](https://github.com/ProwlEngine/Prowl/blob/main/LICENSE) for more information.
+Distributed under the MIT License. See [LICENSE](LICENSE) for more information.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ---
 
-### [Join our Discord server! 🎉](https://discord.gg/BqnJ9Rn4sn)
-[![Discord](https://img.shields.io/discord/1151582593519722668?logo=discord
-)](https://discord.gg/BqnJ9Rn4sn)
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/R7B4280JI3)
+### Support Prowl
 
+Prowler depends on Prowl's work. You can join the [Prowl Discord](https://discord.gg/BqnJ9Rn4sn) or support the team on [Ko-fi](https://ko-fi.com/R7B4280JI3).
