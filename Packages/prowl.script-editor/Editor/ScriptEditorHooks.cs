@@ -34,6 +34,7 @@ internal static class ScriptEditorHooks
         ProjectSettingsBase.Applied += OnSettingsApplied;
         ScriptWorkspaces.SetStyle(EditorRegistries.GetSettings<CodeStyleSettings>().ApplyTo);
         CarryOverOpenScriptsIn();
+        ScriptEditorWindow.RefreshLanguages();
     }
 
     // Kept in memory only: it is saved with the next change to External Tools.

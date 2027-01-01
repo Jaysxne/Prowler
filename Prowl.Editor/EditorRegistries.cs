@@ -155,6 +155,7 @@ public static class EditorRegistries
         s_initOnLoadMethods.Clear();
         EditorApplication.ClearHooks();
         ScriptEditors.Clear();
+        ScriptLanguages.Clear();
         PackageLocales.Instance.Clear();
         ShortcutManager.ClearRegistrations();
     }
@@ -271,6 +272,7 @@ public static class EditorRegistries
                 ScanFileIconMethod(method);
                 ScanDoubleClickHandler(method);
                 ScriptEditors.Scan(method);
+                ScriptLanguages.Scan(method);
                 ScanEditorCallback(method);
                 ScanInitializeOnLoad(method);
                 ContextMenus.Scan(method);

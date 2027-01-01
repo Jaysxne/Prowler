@@ -4,6 +4,8 @@
 // additions to its source: a type for self, made of the component, the script's properties and what it sets on self, and
 // the types of the engine's callbacks. Positions in errors are put back to where they are in the file.
 
+#include "Luau/AstQuery.h"
+#include "Luau/Autocomplete.h"
 #include "Luau/BuiltinDefinitions.h"
 #include "Luau/Common.h"
 #include "Luau/ConfigResolver.h"
@@ -17,6 +19,7 @@
 #include "Luau/Normalize.h"
 #include "Luau/Parser.h"
 #include "Luau/TypeFunction.h"
+#include "Luau/TypePack.h"
 #include "Luau/VisitType.h"
 
 #include <algorithm>
@@ -43,7 +46,23 @@ struct PaHost
     const char* (*read)(const char* module, const char** extra);
     // The module a path in a require means, or null.
     const char* (*resolve)(const char* from, const char* path);
-    void (*report)(const char* module, int line, int column, int end_line, int end_column, const char* message);
+    // severity is 1 where a module can't be read at all, and 0 for what it does wrong.
+    void (*report)(const char* module, int line, int column, int end_line, int end_column, int severity, const char* message);
+    // Something that can be written at a position, or is there, as a PaKind. text has a line for each way to use it. gives is
+    // its type in short, or what calling it returns. is_method is 1 for what is called on an object, with a colon.
+    void (*suggest)(const char* name, int kind, int is_method, const char* gives, const char* text);
+};
+
+enum PaKind
+{
+    PA_VALUE,
+    PA_FUNCTION,
+    PA_EVENT,
+    PA_CLASS,
+    PA_TYPE,
+    PA_LOCAL,
+    PA_KEYWORD,
+    PA_TEXT,
 };
 
 namespace
@@ -64,6 +83,8 @@ struct Prepared
 {
     std::string source;
     std::vector<Insertion> insertions; // In order
+    std::string script;                         // The name of the table it returns, if it is for an object
+    std::map<std::string, std::string> methods; // The functions of that, with what each takes
 
     Position original(Position p) const
     {
@@ -79,6 +100,15 @@ struct Prepared
             shift += length;
         }
         return {p.line, p.column - shift};
+    }
+
+    // Where a position in the file is now. One right at an insertion stays before it, unless what follows it is meant.
+    Position changed(Position p, bool is_start = false) const
+    {
+        unsigned shift = 0;
+        for (const Insertion& insertion : insertions)
+            if (insertion.at.line == p.line && (insertion.at.column < p.column || (is_start && insertion.at == p))) shift += unsigned(insertion.text.size());
+        return {p.line, p.column + shift};
     }
 };
 
@@ -227,6 +257,41 @@ struct OwnGlobals : AstVisitor
     }
 };
 
+// A script's functions wherever they are, as an unfinished line makes those after it part of the one it is in.
+struct FindMethods : AstVisitor
+{
+    AstLocal* script;
+    std::vector<AstStatFunction*>& found;
+
+    FindMethods(AstLocal* script, std::vector<AstStatFunction*>& found) : script(script), found(found) {}
+
+    bool visit(AstStatFunction* node) override
+    {
+        AstExprIndexName* index = node->name->as<AstExprIndexName>();
+        if (index && local_of(index->expr) == script && std::find(found.begin(), found.end(), node) == found.end()) found.push_back(node);
+        return true;
+    }
+};
+
+// The name in the last line that returns one, for a script whose end can't be read.
+std::string returned_name(const std::string& source)
+{
+    const std::string start = "return ";
+    for (size_t end = source.size(); end != std::string::npos && end > 0;)
+    {
+        size_t line = source.rfind('\n', end - 1);
+        size_t from = line == std::string::npos ? 0 : line + 1;
+        if (source.compare(from, start.size(), start) == 0)
+        {
+            size_t name = from + start.size(), last = name;
+            while (last < source.size() && (isalnum((unsigned char)source[last]) || source[last] == '_')) last++;
+            return source.substr(name, last - name);
+        }
+        end = line;
+    }
+    return "";
+}
+
 struct Checker : FileResolver, ConfigResolver
 {
     PaHost host;
@@ -237,6 +302,8 @@ struct Checker : FileResolver, ConfigResolver
     std::unordered_map<std::string, std::set<std::string>> own_globals; // By module
     std::set<std::string> explicit_modes; // Modules that say how strictly to check them
     ModulePtr definition_module; // Holds the engine's types
+    std::set<const ExternType*> classes; // The types of the engine's types as values, which have what is static
+    std::set<std::string> hidden_types;  // Names only the definitions use
     std::unique_ptr<Frontend> frontend;
     std::string error;
 
@@ -284,7 +351,7 @@ struct Checker : FileResolver, ConfigResolver
         ParseResult parsed = Parser::parse(source.data(), source.size(), names, allocator, {});
         for (const HotComment& comment : parsed.hotcomments)
             if (comment.header && (comment.content == "strict" || comment.content == "nonstrict" || comment.content == "nocheck")) explicit_modes.insert(name);
-        if (!parsed.root || !parsed.errors.empty() || parsed.root->body.size == 0) return;
+        if (!parsed.root || parsed.root->body.size == 0) return;
 
         OwnGlobals globals(own_globals[name] = {});
         parsed.root->visit(&globals);
@@ -293,6 +360,15 @@ struct Checker : FileResolver, ConfigResolver
         AstStatBlock* root = parsed.root;
         AstStatReturn* last = root->body.data[root->body.size - 1]->as<AstStatReturn>();
         AstLocal* script = last && last->list.size == 1 ? local_of(last->list.data[0]) : nullptr;
+        if (!script && !parsed.errors.empty())
+        {
+            // Being written. What can be read is still worth knowing.
+            std::string name = returned_name(source);
+            for (AstStat* stat : root->body)
+                if (AstStatLocal* local = stat->as<AstStatLocal>())
+                    for (AstLocal* var : local->vars)
+                        if (name == var->name.value) script = var;
+        }
         if (!script) return;
 
         bool is_script = !properties.empty(), open = false;
@@ -309,7 +385,7 @@ struct Checker : FileResolver, ConfigResolver
             for (const AstExprTable::Item& item : table->items)
             {
                 AstExprConstantString* key = item.key ? item.key->as<AstExprConstantString>() : nullptr;
-                if (key) add_field(fields, std::string(key->value.data, key->value.size), kAny);
+                if (key) add_field(fields, std::string(key->value.data, key->value.size), literal_type(item.value));
                 else open = true;
             }
         };
@@ -367,7 +443,29 @@ struct Checker : FileResolver, ConfigResolver
             else if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
                 type_names.insert(alias->name.value);
         }
+        if (!parsed.errors.empty())
+        {
+            size_t known = methods.size();
+            FindMethods finder(script, methods);
+            root->visit(&finder);
+            for (size_t i = known; i < methods.size(); i++) see(methods[i]->name->as<AstExprIndexName>()->index.value);
+        }
         if (!is_script) return;
+
+        out.script = script->name.value;
+        for (AstStatFunction* method : methods)
+        {
+            std::string member = method->name->as<AstExprIndexName>()->index.value, takes;
+            auto callback = callbacks.find(member);
+            for (AstLocal* argument : method->func->args)
+            {
+                if (argument == method->func->args.data[0] && callback != callbacks.end() && !callback->second.empty() && !argument->annotation)
+                    takes += std::string(argument->name.value) + ": " + callback->second;
+                else takes += std::string(takes.empty() ? "" : ", ") + argument->name.value;
+            }
+            if (method->func->vararg) takes += takes.empty() ? "..." : ", ...";
+            out.methods[member] = member + "(" + takes + ")";
+        }
 
         SelfFields visitor(fields);
         for (AstStatFunction* method : methods)
@@ -450,11 +548,14 @@ struct Checker : FileResolver, ConfigResolver
     // property that can be set has a second one, named with a prefix, that says what to: `true` for just what it reads as.
     void finish_definitions(const std::unordered_map<std::string, std::string>& names)
     {
+        const std::string class_suffix = "__class";
         const std::string prefix = "__set_";
         for (auto& [name, binding] : frontend->globals.globalScope->exportedTypeBindings)
         {
             ExternType* type = getMutable<ExternType>(follow(binding.type));
             if (!type || type->definitionModuleName != "@prowl") continue;
+            if (name.size() > class_suffix.size() && name.compare(name.size() - class_suffix.size(), class_suffix.size(), class_suffix) == 0) classes.insert(type);
+            if (names.count(name)) hidden_types.insert(name);
             for (auto it = type->props.begin(); it != type->props.end();)
             {
                 if (it->first.compare(0, prefix.size(), prefix) == 0) { ++it; continue; }
@@ -676,10 +777,17 @@ struct Checker : FileResolver, ConfigResolver
     void check(const std::string& name)
     {
         CheckResult result = frontend->check(name);
+
+        // What follows a mistake in how a module is written is guessed at, so nothing else said of it is sure.
+        std::set<std::string> unreadable;
+        for (const TypeError& found : result.errors)
+            if (get<SyntaxError>(found)) unreadable.insert(found.moduleName);
         for (size_t i = 0; i < result.errors.size(); i++)
         {
             const TypeError& found = result.errors[i];
             // An error's details can follow it as one of their own.
+            bool is_syntax = get<SyntaxError>(found) != nullptr;
+            if (!is_syntax && unreadable.count(found.moduleName)) continue;
             std::string details;
             if (i + 1 < result.errors.size())
                 if (auto extra = get<ExtraInformation>(result.errors[i + 1])) { details = "\n" + extra->message; i++; }
@@ -689,10 +797,212 @@ struct Checker : FileResolver, ConfigResolver
             auto source = prepared.find(found.moduleName);
             if (source != prepared.end()) where = {source->second.original(where.begin), source->second.original(where.end)};
             std::string message = tidy(describe(found) + details);
-            host.report(found.moduleName.c_str(), int(where.begin.line) + 1, int(where.begin.column) + 1, int(where.end.line) + 1, int(where.end.column) + 1, message.c_str());
+            host.report(found.moduleName.c_str(), int(where.begin.line) + 1, int(where.begin.column) + 1, int(where.end.line) + 1, int(where.end.column) + 1, is_syntax, message.c_str());
         }
         for (const ModuleName& late : result.timeoutHits)
-            host.report(late.c_str(), 1, 1, 1, 1, "This script is too complex to check, so mistakes in it may not be shown");
+            host.report(late.c_str(), 1, 1, 1, 1, 0, "This script is too complex to check, so mistakes in it may not be shown");
+    }
+
+    static std::string show(TypeId type)
+    {
+        return tidy(toString(type));
+    }
+
+    static std::string show(TypePackId pack)
+    {
+        auto [head, tail] = flatten(pack);
+        if (head.size() == 1 && !tail) return show(head[0]);
+        std::string result;
+        for (TypeId type : head) result += (result.empty() ? "" : ", ") + show(type);
+        if (tail) result += (result.empty() ? "" : ", ") + tidy(toString(*tail));
+        return head.empty() && !tail ? "" : "(" + result + ")";
+    }
+
+    // The functions a type is, when it is nothing else.
+    static std::vector<const FunctionType*> functions(TypeId type)
+    {
+        type = follow(type);
+        if (const FunctionType* function = get<FunctionType>(type)) return {function};
+        std::vector<const FunctionType*> found;
+        if (const IntersectionType* parts = get<IntersectionType>(type))
+            for (TypeId part : parts)
+            {
+                const FunctionType* function = get<FunctionType>(follow(part));
+                if (!function) return {};
+                found.push_back(function);
+            }
+        return found;
+    }
+
+    // The engine's take the object they are called on as anything.
+    static bool takes_object(const FunctionType* function)
+    {
+        std::vector<TypeId> head = flatten(function->argTypes).first;
+        return !head.empty() && get<AnyType>(follow(head[0]));
+    }
+
+    // What a parameter of one of the engine's functions is, without what converts to it.
+    static std::string show_wanted(TypeId type)
+    {
+        std::string result;
+        if (const UnionType* options = get<UnionType>(follow(type)))
+        {
+            auto wanted = std::find_if(begin(options), end(options), [](TypeId option) { return !isNil(follow(option)); });
+            result = wanted == end(options) ? "nil" : show(*wanted) + (isOptional(type) ? "?" : "");
+        }
+        else result = show(type);
+
+        const std::string as_value = "LuauClass<";
+        if (size_t at = result.find(as_value); at != std::string::npos)
+            if (size_t close = result.find('>', at); close != std::string::npos) result = result.substr(0, at) + "class " + result.substr(at + as_value.size(), close - at - as_value.size()) + result.substr(close + 1);
+        return result;
+    }
+
+    static std::string signature(const std::string& name, const FunctionType* function, bool is_method, bool of_engine)
+    {
+        auto [head, tail] = flatten(function->argTypes);
+        std::string takes;
+        for (size_t i = is_method ? 1 : 0; i < head.size(); i++)
+        {
+            if (!takes.empty()) takes += ", ";
+            if (i < function->argNames.size() && function->argNames[i]) takes += function->argNames[i]->name + ": ";
+            takes += of_engine ? show_wanted(head[i]) : show(head[i]);
+        }
+        if (tail) takes += (takes.empty() ? "" : ", ") + tidy(toString(*tail));
+        std::string gives = show(function->retTypes);
+        return name + "(" + takes + ")" + (gives.empty() ? "" : ": " + gives);
+    }
+
+    void suggest_function(const std::string& name, std::vector<const FunctionType*> overloads, bool is_method, bool of_engine)
+    {
+        const size_t most = 8;
+        if (overloads.size() > 1)
+        {
+            // The definitions end some lists with one that lets anything through.
+            overloads.erase(std::remove_if(overloads.begin(), overloads.end(), [](const FunctionType* function)
+            {
+                std::vector<TypeId> gives = flatten(function->retTypes).first;
+                return flatten(function->argTypes).second && gives.size() == 1 && get<AnyType>(follow(gives[0]));
+            }), overloads.end());
+        }
+        std::string text;
+        for (size_t i = 0; i < overloads.size() && i < most; i++) text += (i > 0 ? "\n" : "") + signature(name, overloads[i], is_method, of_engine);
+        if (overloads.size() > most) text += "\n-- and " + std::to_string(overloads.size() - most) + " more";
+        std::string gives = overloads.empty() ? "" : show(overloads[0]->retTypes);
+        host.suggest(name.c_str(), PA_FUNCTION, is_method, gives.c_str(), text.c_str());
+    }
+
+    void suggest_value(const std::string& name, TypeId type, PaKind kind, bool is_method = false, bool of_engine = false)
+    {
+        type = follow(type);
+        if (std::vector<const FunctionType*> overloads = functions(type); !overloads.empty()) return suggest_function(name, overloads, is_method, of_engine);
+        if (const ExternType* found = extern_of(type); found && classes.count(found)) return host.suggest(name.c_str(), PA_CLASS, 0, "", found->name.c_str());
+
+        const std::string event = "LuauEvent<";
+        std::string shown = show(type);
+        if (shown.compare(0, event.size(), event) == 0 && shown.back() == '>')
+        {
+            kind = PA_EVENT;
+            shown = shown.substr(event.size(), shown.size() - event.size() - 1);
+        }
+        host.suggest(name.c_str(), kind, 0, shown.c_str(), (name + ": " + shown).c_str());
+    }
+
+    // Whether what is read from a type is on the script itself, by its own name or as self.
+    bool is_script(const ModuleName& module, AstExpr* expr, TypeId type)
+    {
+        const ExternType* found = extern_of(type);
+        if (found) return found->definitionModuleName == module;
+        AstLocal* local = local_of(expr);
+        return local && !prepared[module].script.empty() && prepared[module].script == local->name.value;
+    }
+
+    // Everything that can be written at a position, for the host to narrow down by what already is.
+    void complete(const ModuleName& name, Position at)
+    {
+        frontend->check(name);
+        const Prepared& source = prepared[name];
+        AutocompleteResult result = autocomplete(*frontend, name, source.changed(at),
+            [](std::string, std::optional<const ExternType*>, std::optional<std::string>) { return std::nullopt; });
+
+        AstExprIndexName* index = result.ancestry.empty() ? nullptr : result.ancestry.back()->as<AstExprIndexName>();
+        ModulePtr module = frontend->moduleResolver.getModule(name);
+        const TypeId* owner = index && module ? module->astTypes.find(index->expr) : nullptr;
+        bool of_script = owner && is_script(name, index->expr, *owner), with_colon = index && index->op == ':';
+
+        for (const auto& [label, entry] : result.entryMap)
+        {
+            if (label.compare(0, 2, "__") == 0) continue;
+            switch (entry.kind)
+            {
+            case AutocompleteEntryKind::Property:
+            {
+                if (auto method = source.methods.find(label); of_script && method != source.methods.end())
+                {
+                    host.suggest(label.c_str(), PA_FUNCTION, 1, "", method->second.c_str());
+                    break;
+                }
+                if (!entry.type) break;
+                std::vector<const FunctionType*> overloads = functions(*entry.type);
+                const ExternType* type = entry.containingExternType.value_or(nullptr);
+                bool is_method = type ? !classes.count(type) && !overloads.empty() && takes_object(overloads[0]) : with_colon && !overloads.empty();
+                // Only a function can follow a colon.
+                if (with_colon && (type ? !is_method : entry.wrongIndexType)) break;
+                suggest_value(label, *entry.type, PA_VALUE, is_method, type != nullptr);
+                break;
+            }
+            case AutocompleteEntryKind::Binding:
+                if (entry.type) suggest_value(label, *entry.type, PA_LOCAL);
+                break;
+            case AutocompleteEntryKind::Keyword:
+                host.suggest(label.c_str(), PA_KEYWORD, 0, "", label.c_str());
+                break;
+            case AutocompleteEntryKind::Type:
+                if (!hidden_types.count(label) && label.compare(0, 4, "Luau") != 0) host.suggest(label.c_str(), PA_TYPE, 0, "", label.c_str());
+                break;
+            case AutocompleteEntryKind::String:
+            case AutocompleteEntryKind::HotComment:
+                host.suggest(label.c_str(), PA_TEXT, 0, "", label.c_str());
+                break;
+            default: // Whole functions, and paths to require, which Luau leaves to the host
+                break;
+            }
+        }
+    }
+
+    // What the name at a position is, if there is one.
+    void describe(const ModuleName& name, Position at)
+    {
+        frontend->check(name);
+        const Prepared& source = prepared[name];
+        SourceModule* parsed = frontend->getSourceModule(name);
+        ModulePtr module = frontend->moduleResolver.getModule(name);
+        if (!parsed || !module) return;
+
+        ExprOrLocal found = findExprOrLocalAtPosition(*parsed, source.changed(at, true));
+        if (AstLocal* local = found.getLocal())
+        {
+            for (const auto& [_, scope] : module->scopes)
+                if (auto binding = scope->bindings.find(Symbol(local)); binding != scope->bindings.end())
+                    return suggest_value(local->name.value, binding->second.typeId, PA_LOCAL);
+            return;
+        }
+
+        AstExpr* expr = found.getExpr();
+        const TypeId* type = expr ? module->astTypes.find(expr) : nullptr;
+        if (!type) return;
+        if (AstExprLocal* local = expr->as<AstExprLocal>()) return suggest_value(local->local->name.value, *type, PA_LOCAL);
+        if (AstExprGlobal* global = expr->as<AstExprGlobal>()) return suggest_value(global->name.value, *type, PA_LOCAL);
+        AstExprIndexName* index = expr->as<AstExprIndexName>();
+        const TypeId* owner = index ? module->astTypes.find(index->expr) : nullptr;
+        if (!owner) return;
+
+        std::string member = index->index.value;
+        if (auto method = source.methods.find(member); method != source.methods.end() && is_script(name, index->expr, *owner))
+            return host.suggest(member.c_str(), PA_FUNCTION, 1, "", method->second.c_str());
+        std::vector<const FunctionType*> overloads = functions(*type);
+        const ExternType* of = extern_of(*owner);
+        suggest_value(member, *type, PA_VALUE, of && !classes.count(of) && !overloads.empty() && takes_object(overloads[0]), of != nullptr);
     }
 };
 
@@ -700,7 +1010,7 @@ struct Checker : FileResolver, ConfigResolver
 
 PA_API int pa_abi()
 {
-    return 1;
+    return 2;
 }
 
 // Null, with *error set until the next call, if the definitions are wrong.
@@ -728,17 +1038,48 @@ PA_API void pa_free(void* checker)
     delete static_cast<Checker*>(checker);
 }
 
-// Checks a module and what it requires, reporting every mistake in them. 0 if the checker itself failed.
-PA_API int pa_check(void* checker, const char* module)
+namespace
 {
+
+// 0 if the checker itself failed, which it says of the module.
+template<typename F>
+int guarded(void* checker, const char* module, F work)
+{
+    Checker& self = *static_cast<Checker*>(checker);
     try
     {
-        static_cast<Checker*>(checker)->check(module);
+        work(self);
         return 1;
     }
     catch (const std::exception& ex)
     {
-        static_cast<Checker*>(checker)->host.report(module, 1, 1, 1, 1, (std::string("Luau's type checker failed: ") + ex.what()).c_str());
+        self.host.report(module, 1, 1, 1, 1, 0, (std::string("Luau's type checker failed: ") + ex.what()).c_str());
         return 0;
     }
+}
+
+} // namespace
+
+// Has a module read again when it is next needed, and what requires it checked again.
+PA_API void pa_changed(void* checker, const char* module)
+{
+    static_cast<Checker*>(checker)->frontend->markDirty(module);
+}
+
+// Checks a module and what it requires, reporting every mistake in them.
+PA_API int pa_check(void* checker, const char* module)
+{
+    return guarded(checker, module, [&](Checker& self) { self.check(module); });
+}
+
+// Suggests what can be written at a position in a module. Lines and columns start at 0, and columns are in bytes.
+PA_API int pa_complete(void* checker, const char* module, int line, int column)
+{
+    return guarded(checker, module, [&](Checker& self) { self.complete(module, {unsigned(line), unsigned(column)}); });
+}
+
+// Suggests the one thing that is at a position in a module, if it has a type.
+PA_API int pa_describe(void* checker, const char* module, int line, int column)
+{
+    return guarded(checker, module, [&](Checker& self) { self.describe(module, {unsigned(line), unsigned(column)}); });
 }

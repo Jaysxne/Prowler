@@ -10,7 +10,6 @@ using Prowl.Editor.Core.Tasks;
 using Prowl.Editor.Importers;
 using Prowl.Editor.Projects;
 using Prowl.Editor.Theming;
-using Prowl.Editor.Utils;
 
 namespace Prowl.Editor;
 
@@ -41,11 +40,7 @@ internal static partial class LuauMenus
     private static bool Open(string relativePath, Guid guid)
     {
         if (Project.Current is not { } project) return false;
-        string path = project.GetAbsolutePath(relativePath);
-
-        // The built in editor knows only C# and shaders.
-        if (ScriptEditors.Selected == ScriptEditors.BuiltIn) ExternalTools.OpenWithSystem(path);
-        else ScriptEditors.Open(path);
+        ScriptEditors.Open(project.GetAbsolutePath(relativePath));
         return true;
     }
 }

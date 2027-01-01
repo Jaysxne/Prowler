@@ -37,7 +37,7 @@ public sealed class LuauImporter : AssetImporter
     }
 
     /// <summary>The script a name in a <c>require</c> means, or empty.</summary>
-    private static Guid Resolve(string script, string name)
+    internal static Guid Resolve(string script, string name)
     {
         if (EditorAssetBackend.Instance is not { } assets) return Guid.Empty;
         return LuauScriptAsset.CandidatePaths(script, name).Select(assets.PathToGuid).FirstOrDefault(guid => guid != Guid.Empty);
@@ -79,6 +79,7 @@ public sealed class LuauImporter : AssetImporter
     private static void OnChanged(string[] paths)
     {
         if (!paths.Any(IsScript)) return;
+        LuauWorkspace.OnScriptsChanged();
         Relink();
         LuauProblems.Request();
     }

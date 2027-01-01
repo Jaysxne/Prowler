@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -329,8 +330,9 @@ public sealed class ScriptEditorPreferences : EditorPreferences
 }
 
 /// <summary>
-/// The dock window scripts and shaders are edited in. Every open file is a tab of the one window. Scripts get
-/// completion, diagnostics and navigation from their own compilation unit, shaders from the shared shader workspace.
+/// The dock window scripts and shaders are edited in. Every open file is a tab of the one window. C# scripts get
+/// completion, diagnostics and navigation from their own compilation unit, shaders from the shared shader workspace, and
+/// those in a language a package adds from what it registers in <see cref="ScriptLanguages"/>.
 /// </summary>
 public class ScriptEditorWindow : DockPanel, IReloadAware
 {
@@ -481,6 +483,11 @@ public class ScriptEditorWindow : DockPanel, IReloadAware
     private static void ApplyOptions(OrigamiUI.CodeEditor editor, bool readOnly)
     {
         Preferences.Get<ScriptEditorPreferences>().ApplyTo(editor);
+
+        // The preference is for C#. Other scripts keep the indentation they have.
+        if (IsAdded(editor.Language) && Regex.Match(editor.Text, @"^(\t|  )", RegexOptions.Multiline) is { Success: true } indent)
+            editor.Options.InsertSpaces = indent.Value != "\t";
+
         if (!readOnly) return;
         editor.Options.ReadOnly = true;
         editor.Options.ShowDiagnostics = false;
@@ -538,11 +545,7 @@ public class ScriptEditorWindow : DockPanel, IReloadAware
         else if (!TryRead(path, out text, out bom, out time)) return null;
         bool readOnly = library || !Editable(path);
 
-        bool onFallback = false;
-        ShaderFileKind? shaderKind = ShaderLanguage.KindFor(Path.GetExtension(path));
-        CodeLanguage language = shaderKind is { } kind
-            ? new ShaderLanguage(ShaderWorkspaces.Shared, kind, path)
-            : new RoslynCSharpLanguage(ScriptWorkspaces.Get(path, out onFallback), path);
+        CodeLanguage language = LanguageFor(path, out bool onFallback);
         var editor = new OrigamiUI.CodeEditor(text, language) { FilePath = path };
         ApplyOptions(editor, readOnly);
 
@@ -551,10 +554,29 @@ public class ScriptEditorWindow : DockPanel, IReloadAware
         {
             Path = path, Editor = editor, Id = ++s_nextTabId,
             Guid = !readOnly && backend != null ? backend.PathToGuid(backend.ToRelativePath(path)) : Guid.Empty,
-            OnFallback = onFallback && !readOnly, IsShader = shaderKind != null, HadBom = bom, DiskTime = time, ReadOnly = readOnly,
+            OnFallback = onFallback && !readOnly, IsShader = language is ShaderLanguage, HadBom = bom, DiskTime = time, ReadOnly = readOnly,
         };
         Wire(editor);
         return tab;
+    }
+
+    private static CodeLanguage LanguageFor(string path, out bool onFallback)
+    {
+        onFallback = false;
+        string extension = Path.GetExtension(path);
+        if (ShaderLanguage.KindFor(extension) is { } kind) return new ShaderLanguage(ShaderWorkspaces.Shared, kind, path);
+        if (ScriptLanguages.For(path) is { } added) return added;
+        return extension.Equals(".cs", StringComparison.OrdinalIgnoreCase) ? new RoslynCSharpLanguage(ScriptWorkspaces.Get(path, out onFallback), path) : new CodeLanguage();
+    }
+
+    private static bool IsAdded(CodeLanguage language) => language is not (ShaderLanguage or RoslynCSharpLanguage);
+
+    /// <summary>Gives open files the languages packages have registered since, as they come after the window and go with every reload.</summary>
+    internal static void RefreshLanguages()
+    {
+        if (s_window == null) return;
+        foreach (ScriptTab tab in s_window._tabs)
+            if (IsAdded(tab.Editor.Language) && ScriptLanguages.For(tab.Path) is { } language) tab.Editor.Language = language;
     }
 
     private static void RequestSave() => SaveManager.RequestSave();
@@ -576,7 +598,11 @@ public class ScriptEditorWindow : DockPanel, IReloadAware
     // The editors outlive a reload, so their handlers and languages are moved to the new build, or they would keep calling the old one.
     void IReloadAware.OnReloadDetach(ReloadState state)
     {
-        foreach (ScriptTab tab in _tabs) Unwire(tab.Editor);
+        foreach (ScriptTab tab in _tabs)
+        {
+            Unwire(tab.Editor);
+            if (IsAdded(tab.Editor.Language)) tab.Editor.Language = new CodeLanguage(); // Its package is replaced as well
+        }
     }
 
     void IReloadAware.OnReloadAttach(ReloadState state)
@@ -584,10 +610,7 @@ public class ScriptEditorWindow : DockPanel, IReloadAware
         foreach (ScriptTab tab in _tabs)
         {
             Wire(tab.Editor);
-            ShaderFileKind? kind = ShaderLanguage.KindFor(Path.GetExtension(tab.Path));
-            tab.Editor.Language = kind is { } shader
-                ? new ShaderLanguage(ShaderWorkspaces.Shared, shader, tab.Path)
-                : new RoslynCSharpLanguage(ScriptWorkspaces.Get(tab.Path, out tab.OnFallback), tab.Path);
+            tab.Editor.Language = LanguageFor(tab.Path, out tab.OnFallback);
         }
     }
 
@@ -797,6 +820,9 @@ public class ScriptEditorWindow : DockPanel, IReloadAware
                 break;
             case ShaderLanguage shader:
                 tab.Editor.Language = new ShaderLanguage(shader.Workspace, ShaderLanguage.KindFor(Path.GetExtension(path)) ?? shader.Kind, path);
+                break;
+            default:
+                tab.Editor.Language = LanguageFor(path, out tab.OnFallback);
                 break;
         }
         try { tab.DiskTime = File.GetLastWriteTimeUtc(path); }
