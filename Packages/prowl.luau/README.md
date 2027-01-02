@@ -59,7 +59,8 @@ in the inspector are skipped. From C#, set one with any array or list: `script.S
 - Subscribe to events with `object.Event:Connect(fn)`. It returns a connection with `Disconnect()`, and ends with the script.
 - Lists and arrays start at 1, as in Luau.
 - `isvalid(object)` tells whether an object still exists.
-- `getscript(object, "Name")` is the table of another script, to call its functions and read what it set.
+- `getscript(object, "Name")` is the table of another script, to call its functions and read what it set. It is nil if the
+  object has no script of that name. With the name written out, autocomplete and the type checker know what the script has.
 
 ## Tasks
 

@@ -76,6 +76,89 @@ public class LuauCodeEditorTests : EditorTestHarness
         Assert.InRange(asked, 1, 20);
     }
 
+    #region Other scripts
+
+    private const string Health = """
+        local Health = {}
+        Health.Properties = { max = 100, target = GameObject }
+        type Own = { n: number }
+        function Health:Start() self.owner = getscript(self, "Player") end
+        function Health:Damage(amount: number, from: GameObject?): boolean return true end
+        function Health:Get() return self.max end
+        function Health:Keep(own: Own): Own return own end
+        function Health.Make(size: number) return size end
+        return Health
+        """;
+
+    private static LuauCheckedScript Script(string path, string source) => new(path, source.ReplaceLineEndings("\n"), "", new Dictionary<string, string>());
+
+    private static LuauCheckedScript Player(string line)
+        => Script("Player.luau", $"local Player = {{}}\nPlayer.Properties = {{ speed = 5 }}\nfunction Player:Start()\n\tself.health = getscript(self, \"Health\")\n\tlocal health = getscript(self, \"Health\")\n{line}\nend\nreturn Player");
+
+    private static LuauSuggestion[] Offered(LuauTypeChecker checker, string line, params LuauCheckedScript[] others)
+    {
+        checker.SetScripts([Player(line), .. others]);
+        return [.. checker.Complete("Player.luau", 5, line.Length)];
+    }
+
+    [Fact]
+    public void GottenScript_HasItsOwnMembers()
+    {
+        using var checker = new LuauTypeChecker(LuauProblems.Definitions());
+        LuauCheckedScript health = Script("Sub/Health.luau", Health);
+
+        LuauSuggestion[] offered = Offered(checker, "health.", health);
+        Assert.Equal("max: number", offered.Single(found => found.Name == "max").Text);
+        Assert.Equal("target: GameObject", offered.Single(found => found.Name == "target").Text);
+        Assert.Equal("owner: Player?", offered.Single(found => found.Name == "owner").Text);
+        Assert.Contains(offered, found => found.Name == "Transform");
+        LuauSuggestion damage = offered.Single(found => found.Name == "Damage");
+        Assert.Equal(("Damage(amount: number, from: GameObject?): boolean", true), (damage.Text, damage.IsMethod));
+        Assert.Equal("Get(): number", offered.Single(found => found.Name == "Get").Text); // Over the component's own
+        Assert.Equal("Keep(own: any): any", offered.Single(found => found.Name == "Keep").Text);
+        Assert.False(offered.Single(found => found.Name == "Make").IsMethod);
+
+        offered = Offered(checker, "self.health:", health);
+        Assert.Contains(offered, found => found.Name == "Damage");
+        Assert.DoesNotContain(offered, found => found.Name is "max" or "Make");
+        Assert.Contains(Offered(checker, "health.owner.", health), found => found.Name == "speed");
+        Assert.DoesNotContain(Offered(checker, "h", health), found => found.Name.StartsWith("getscript_", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("if health then health:Damage(3) print(health.max, health.Transform, health:Get()) end", null)]
+    [InlineData("if health then health:Damage('a') end", "Expected this to be number, but got string")]
+    [InlineData("if health then print(health.mx) end", "Health has no mx. Did you mean max?")]
+    [InlineData("print(getscript(self, 'Nope').x, getscript(self).y)", null)]
+    public void GottenScript_IsChecked(string line, string? mistake)
+    {
+        using var checker = new LuauTypeChecker(LuauProblems.Definitions());
+        checker.SetScripts([Player(line), Script("Sub/Health.luau", Health)]);
+        Assert.Equal(mistake == null ? [] : [mistake], checker.Check("Player.luau").Select(found => found.Message));
+    }
+
+    [Fact]
+    public void GottenScript_FollowsChangesToIt()
+    {
+        using var checker = new LuauTypeChecker(LuauProblems.Definitions());
+        Assert.Empty(Offered(checker, "health."));
+        Assert.Contains(Offered(checker, "health.", Script("Health.luau", Health)), found => found.Name == "max");
+        Assert.Contains(Offered(checker, "health.", Script("Health.luau", Health.Replace("max", "most"))), found => found.Name == "most");
+        Assert.Empty(Offered(checker, "health."));
+    }
+
+    [Fact]
+    public void GottenScripts_WithOneName_HaveWhatAnyDoes()
+    {
+        using var checker = new LuauTypeChecker(LuauProblems.Definitions());
+        LuauSuggestion[] offered = Offered(checker, "health.", Script("A/Health.luau", Health), Script("B/Health.luau", "local H = {}\nH.Properties = { max = 'a', mana = 3 }\nreturn H"));
+        Assert.Equal("max: any", offered.Single(found => found.Name == "max").Text);
+        Assert.Equal("mana: number", offered.Single(found => found.Name == "mana").Text);
+        Assert.Contains(offered, found => found.Name == "Damage");
+    }
+
+    #endregion
+
     #region Written form
 
     private static string Kinds(string line, ref int state)

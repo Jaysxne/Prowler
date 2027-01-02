@@ -85,6 +85,8 @@ struct Prepared
     std::string source;
     std::vector<Insertion> insertions; // In order
     std::string script;                         // The name of the table it returns, if it is for an object
+    std::string self;                           // What the type of its self is called
+    std::set<std::string> asked;                // The names of the scripts it gets, whose types it was given
     std::map<std::string, std::string> methods; // The functions of that, with what each takes
 
     Position original(Position p) const
@@ -336,6 +338,94 @@ std::string returned_name(const std::string& source)
     return "";
 }
 
+// A script's text, and what that says of its self.
+struct Analysis
+{
+    Allocator allocator;
+    AstNameTable names{allocator};
+    ParseResult parsed;
+    AstLocal* script = nullptr; // The table it returns
+    bool is_script = false;     // Whether that has something only a script for an object does
+    bool open = false;          // Whether self can have more than is written out
+    Fields fields;              // What self has, other than functions
+    std::vector<AstStatFunction*> methods;
+    std::set<std::string> own_types;
+};
+
+// What one script has, for others that get it.
+struct Described
+{
+    bool open = false;
+    Fields fields;
+    Fields methods; // The type of each
+};
+
+// Stands in a type for the self of the script with the name between two of them, until it is written for a script that has one.
+const char kScriptMark = '\x01';
+
+// Calls of getscript that say which script.
+struct FindGotten : AstVisitor
+{
+    std::vector<std::pair<Position, std::string>> found; // Where the name of the function ends
+
+    static std::string name_of(AstExpr* expr)
+    {
+        AstExprCall* call = expr->as<AstExprCall>();
+        AstExprGlobal* function = call ? call->func->as<AstExprGlobal>() : nullptr;
+        AstExprConstantString* name = function && function->name == "getscript" && call->args.size == 2 ? call->args.data[1]->as<AstExprConstantString>() : nullptr;
+        return name && !memchr(name->value.data, kScriptMark, name->value.size) ? std::string(name->value.data, name->value.size) : "";
+    }
+
+    bool visit(AstExprCall* node) override
+    {
+        if (std::string name = name_of(node); !name.empty()) found.push_back({node->func->location.end, name});
+        return true;
+    }
+};
+
+// Whether a type is written with nothing but names that mean the same in every script.
+struct FindOwnTypes : AstVisitor
+{
+    std::function<bool(const std::string&)> is_shared;
+    bool found = false;
+
+    bool visit(AstType*) override { return true; }
+    bool visit(AstTypePack*) override { return true; }
+    bool visit(AstTypeTypeof*) override { found = true; return false; }
+    bool visit(AstTypeError*) override { found = true; return false; }
+    bool visit(AstTypePackGeneric*) override { found = true; return false; }
+    bool visit(AstTypeFunction* node) override
+    {
+        found |= node->generics.size > 0 || node->genericPacks.size > 0;
+        return true;
+    }
+    bool visit(AstTypeReference* node) override
+    {
+        found |= node->prefix || !is_shared(node->name.value);
+        return true;
+    }
+};
+
+// What a function returns, leaving out those inside it.
+struct FindReturns : AstVisitor
+{
+    std::vector<AstStatReturn*> found;
+
+    bool visit(AstExprFunction*) override { return false; }
+    bool visit(AstStatReturn* node) override
+    {
+        found.push_back(node);
+        return true;
+    }
+};
+
+// The name getscript knows a script by, from its path.
+std::string stem(const std::string& path)
+{
+    size_t slash = path.find_last_of('/'), from = slash == std::string::npos ? 0 : slash + 1, dot = path.find_last_of('.');
+    return path.substr(from, dot == std::string::npos || dot < from ? std::string::npos : dot - from);
+}
+
 struct Checker : FileResolver, ConfigResolver
 {
     PaHost host;
@@ -350,6 +440,8 @@ struct Checker : FileResolver, ConfigResolver
     std::unordered_map<const ExternType*, std::string> type_names; // What the definitions call each of the engine's types
     const std::string class_suffix = "__class"; // Ends the names of those
     std::set<std::string> hidden_types;  // Names only the definitions use
+    std::map<std::string, std::set<std::string>> named; // The modules there are, by what getscript calls them
+    std::unordered_map<std::string, std::optional<Described>> described; // By module. None for one that isn't a script
     std::unique_ptr<Frontend> frontend;
     std::string error;
 
@@ -441,6 +533,7 @@ struct Checker : FileResolver, ConfigResolver
             std::string name = as_value && classes.count(as_value) ? value_type(item, own, true) : kAny;
             return name == kAny ? kAny : "{" + name + "}";
         }
+        if (std::string script = is_property || own.count("getscript") ? "" : FindGotten::name_of(value); !script.empty()) return kScriptMark + script + kScriptMark;
         std::string literal = literal_type(value);
         std::optional<TypeId> type = literal == kAny ? engine_type(value, own) : std::nullopt;
         if (!type) return literal;
@@ -465,15 +558,11 @@ struct Checker : FileResolver, ConfigResolver
         return primitive->type == PrimitiveType::Number ? "number" : primitive->type == PrimitiveType::String ? "string" : primitive->type == PrimitiveType::Boolean ? "boolean" : kAny;
     }
 
-    void prepare(const std::string& name, const std::string& source, const std::string& properties, Prepared& out)
+    // Works out what a script's self has from its text, which says enough without checking it.
+    void analyze(const std::string& name, const std::string& source, const std::string& properties, Analysis& out)
     {
-        out.source = source;
-
-        Allocator allocator;
-        AstNameTable names(allocator);
-        ParseResult parsed = Parser::parse(source.data(), source.size(), names, allocator, {});
-        for (const HotComment& comment : parsed.hotcomments)
-            if (comment.header && (comment.content == "strict" || comment.content == "nonstrict" || comment.content == "nocheck")) explicit_modes.insert(name);
+        out.parsed = Parser::parse(source.data(), source.size(), out.names, out.allocator, {});
+        ParseResult& parsed = out.parsed;
         if (!parsed.root || parsed.root->body.size == 0) return;
 
         OwnGlobals globals(own_globals[name] = {});
@@ -492,12 +581,22 @@ struct Checker : FileResolver, ConfigResolver
                     for (AstLocal* var : local->vars)
                         if (name == var->name.value) script = var;
         }
+        for (AstStat* stat : root->body)
+        {
+            if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
+                out.own_types.insert(alias->name.value);
+            else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
+                out.own_types.insert(function->name.value); // So is `type` above `function Script:Start()`, while one is being written
+        }
         if (!script) return;
 
-        bool is_script = !properties.empty(), open = false;
-        Fields fields;
-        std::vector<AstStatFunction*> methods;
-        std::set<std::string> own_types;
+        out.script = script;
+        bool& is_script = out.is_script;
+        bool& open = out.open;
+        is_script = !properties.empty();
+        Fields& fields = out.fields;
+        std::vector<AstStatFunction*>& methods = out.methods;
+        const std::set<std::string>& own_types = out.own_types;
         const std::set<std::string>& own = own_globals[name];
         Fields listed; // In Properties
         bool lists_all = parsed.errors.empty();
@@ -567,10 +666,6 @@ struct Checker : FileResolver, ConfigResolver
                 AstExprGlobal* called = call ? call->func->as<AstExprGlobal>() : nullptr;
                 if (called && called->name == "setmetatable" && call->args.size > 0 && local_of(call->args.data[0]) == script) open = true;
             }
-            else if (AstStatTypeAlias* alias = stat->as<AstStatTypeAlias>())
-                own_types.insert(alias->name.value);
-            else if (AstStatTypeFunction* function = stat->as<AstStatTypeFunction>())
-                own_types.insert(function->name.value); // So is `type` above `function Script:Start()`, while one is being written
         }
         if (!parsed.errors.empty())
         {
@@ -579,23 +674,6 @@ struct Checker : FileResolver, ConfigResolver
             root->visit(&finder);
             for (size_t i = known; i < methods.size(); i++) see(methods[i]->name->as<AstExprIndexName>()->index.value);
         }
-        if (!is_script) return;
-
-        out.script = script->name.value;
-        for (AstStatFunction* method : methods)
-        {
-            std::string member = method->name->as<AstExprIndexName>()->index.value, takes;
-            auto callback = callbacks.find(member);
-            for (AstLocal* argument : method->func->args)
-            {
-                if (argument == method->func->args.data[0] && callback != callbacks.end() && !callback->second.empty() && !argument->annotation)
-                    takes += std::string(argument->name.value) + ": " + callback->second;
-                else takes += std::string(takes.empty() ? "" : ", ") + argument->name.value;
-            }
-            if (method->func->vararg) takes += takes.empty() ? "..." : ", ...";
-            out.methods[member] = member + "(" + takes + ")";
-        }
-
         SelfFields visitor(fields, [&](AstExpr* value) { return value_type(value, own, false); });
         for (AstStatFunction* method : methods)
             if (method->func->self)
@@ -617,28 +695,287 @@ struct Checker : FileResolver, ConfigResolver
         for (const auto& [field, type] : listed) fields[field] = type;
         for (auto& [field, type] : fields)
             if (own_types.count(type[0] == '{' ? type.substr(1, type.size() - 2) : type)) type = kAny; // The script means another type by that name
-
-        // Named after the script, as errors show it. The checker's types and values have separate names.
-        std::string self = script->name.value;
-        while (own_types.count(self) || frontend->globals.globalScope->lookupType(self)) self += "_";
-
-        // Members of the component come from its own type, whatever the script puts in them.
-        std::string declared = "declare extern type " + self + " extends " + self_base + " with ";
         for (AstStatFunction* method : methods) fields.erase(method->name->as<AstExprIndexName>()->index.value);
+    }
+
+    // A type as written in a script, if it means the same in others.
+    std::string shared_type(AstType* type, const std::string& source, const std::set<std::string>& own_types)
+    {
+        FindOwnTypes visitor;
+        visitor.is_shared = [&](const std::string& name) { return !own_types.count(name) && frontend->globals.globalScope->lookupType(name).has_value(); };
+        type->visit(&visitor);
+        if (visitor.found) return kAny;
+        std::string text = slice(source, type->location);
+        if (text.empty() || text.find("--") != std::string::npos) return kAny;
+        for (char& c : text)
+            if (c == '\n' || c == '\r') c = ' ';
+        return text;
+    }
+
+    static std::string slice(const std::string& source, Location at)
+    {
+        size_t start = 0, line = 0, from = std::string::npos;
+        for (;; line++)
+        {
+            if (line == at.begin.line) from = start + at.begin.column;
+            if (line == at.end.line) break;
+            start = source.find('\n', start);
+            if (start == std::string::npos) return "";
+            start++;
+        }
+        size_t to = start + at.end.column;
+        return from < to && to <= source.size() ? source.substr(from, to - from) : "";
+    }
+
+    // What a function gives, as far as its text says it.
+    std::string returned_type(AstExprFunction* function, const std::string& source, const Analysis& script, const std::set<std::string>& own)
+    {
+        if (function->returnAnnotation)
+        {
+            AstTypePackExplicit* given = function->returnAnnotation->as<AstTypePackExplicit>();
+            if (!given || given->typeList.tailType) return "...any";
+            std::string types;
+            for (AstType* type : given->typeList.types) types += (types.empty() ? "" : ", ") + shared_type(type, source, script.own_types);
+            return "(" + types + ")";
+        }
+
+        FindReturns visitor;
+        function->body->visit(&visitor);
+        bool has_value = false;
+        for (AstStatReturn* found : visitor.found)
+        {
+            has_value |= found->list.size > 0;
+            if (found->list.size > 1 || (found->list.size == 1 && found->list.data[0]->is<AstExprVarargs>())) return "...any";
+        }
+        if (!has_value) return "()";
+
+        // Nil where it ends without returning anything.
+        bool can_be_nil = function->body->body.size == 0 || !function->body->body.data[function->body->body.size - 1]->is<AstStatReturn>();
+        std::string type;
+        for (AstStatReturn* found : visitor.found)
+        {
+            AstExpr* value = found->list.size > 0 ? found->list.data[0] : nullptr;
+            if (!value || value->is<AstExprConstantNil>()) { can_be_nil = true; continue; }
+            std::string now = value_type(value, own, false);
+            AstExprIndexName* index = value->as<AstExprIndexName>();
+            if (index && function->self && local_of(index->expr) == function->self)
+                if (auto field = script.fields.find(index->index.value); field != script.fields.end()) now = field->second;
+            if (now == kAny || (!type.empty() && type != now) || script.own_types.count(now)) return now == kAny && value->is<AstExprCall>() ? "...any" : kAny;
+            type = now;
+        }
+        return type.empty() ? kAny : can_be_nil ? type + "?" : type;
+    }
+
+    // What a module's script has, or null if it returns something else.
+    const Described* describe_script(const std::string& module)
+    {
+        auto known = described.find(module);
+        if (known != described.end()) return known->second ? &*known->second : nullptr;
+        std::optional<Described>& out = described[module];
+
+        const char* extra = nullptr;
+        const char* read = host.read(module.c_str(), &extra);
+        if (!read) return nullptr;
+        std::string source = read, properties = extra ? extra : "";
+        Analysis script;
+        analyze(module, source, properties, script);
+        if (!script.script) return nullptr;
+
+        out.emplace();
+        out->open = script.open;
+        out->fields = script.fields;
+        const std::set<std::string>& own = own_globals[module];
+        for (AstStatFunction* method : script.methods)
+        {
+            AstExprIndexName* index = method->name->as<AstExprIndexName>();
+            AstExprFunction* function = method->func;
+            auto callback = callbacks.find(index->index.value);
+            std::string takes = function->self ? "self: any" : "";
+            for (AstLocal* argument : function->args)
+            {
+                std::string type = argument->annotation ? shared_type(argument->annotation, source, script.own_types)
+                    : argument == function->args.data[0] && callback != callbacks.end() && !callback->second.empty() ? callback->second : kAny;
+                takes += (takes.empty() ? "" : ", ") + std::string(argument->name.value) + ": " + type;
+            }
+            if (function->vararg) takes += takes.empty() ? "...any" : ", ...any";
+            out->methods[index->index.value] = "(" + takes + ") -> " + returned_type(function, source, script, own);
+        }
+        return &*out;
+    }
+
+    // The declaration of a type for a script's self. What is set on it goes to the component where that has a member of the
+    // name, which keeps its own type, while the script's functions are found before the component's.
+    std::string declare_self(const std::string& name, const Described& has)
+    {
+        std::string declared = "declare extern type " + name + " extends " + self_base + " with ";
         const ExternType* base = nullptr;
         if (std::optional<TypeFun> found = frontend->globals.globalScope->lookupType(self_base)) base = get<ExternType>(follow(found->type));
-        for (const auto& [field, type] : fields)
-            if (!base || !lookupExternTypeProp(base, field)) declared += "[\"" + field + "\"]: " + type + " ";
-        for (AstStatFunction* method : methods)
-        {
-            std::string member = method->name->as<AstExprIndexName>()->index.value;
-            if (!base || !lookupExternTypeProp(base, member)) declared += "[\"" + member + "\"]: any ";
-        }
-        if (open) declared += "[string]: any ";
-        declared += "end ";
-        out.insertions.push_back({root->body.data[0]->location.begin, declared});
+        for (const Fields* members : {&has.fields, &has.methods})
+            for (const auto& [member, type] : *members)
+                if ((members == &has.methods || !base || !lookupExternTypeProp(base, member)) && member.find_first_of("\"\\\n\r") == std::string::npos) declared += "[\"" + member + "\"]: " + type + " ";
+        if (has.open) declared += "[string]: any ";
+        return declared + "end ";
+    }
 
-        for (AstStatFunction* method : methods)
+    static bool is_word(char c) { return isalnum((unsigned char)c) || c == '_'; }
+
+    // The types of the scripts one gets with getscript, and of those they have got, each declared in it under a name of its
+    // own. None of them depends on another being checked, so they can all get each other.
+    struct Gotten
+    {
+        Checker& checker;
+        const std::string& module;
+        const Analysis& script;
+        Prepared& out;
+        std::map<std::string, std::string> types; // By the script's name, and empty for one there isn't
+        std::vector<std::string> waiting;
+        std::set<std::string> taken;
+
+        const std::string& type_of(const std::string& name)
+        {
+            auto [found, added] = types.emplace(name, "");
+            if (!added) return found->second;
+            out.asked.insert(name);
+            auto modules = checker.named.find(name);
+            if (modules == checker.named.end()) return found->second;
+            if (!out.self.empty() && modules->second.size() == 1 && *modules->second.begin() == module) return found->second = out.self;
+            if (std::none_of(modules->second.begin(), modules->second.end(), [&](const std::string& path) { return checker.describe_script(path) != nullptr; })) return found->second;
+
+            std::string type;
+            for (char c : name) type += is_word(c) ? c : '_';
+            if (isdigit((unsigned char)type[0])) type = "_" + type;
+            while (type == out.self || script.own_types.count(type) || checker.frontend->globals.globalScope->lookupType(type) || !taken.insert(type).second) type += "_";
+            waiting.push_back(name);
+            return found->second = type;
+        }
+
+        // A type from a script, as it is called in this one.
+        std::string written(const std::string& type, bool is_own)
+        {
+            std::string result;
+            for (size_t at = 0; at < type.size();)
+            {
+                if (type[at] == kScriptMark)
+                {
+                    size_t end = type.find(kScriptMark, at + 1);
+                    const std::string& name = type_of(type.substr(at + 1, end - at - 1));
+                    result += name.empty() ? kAny : name + "?";
+                    at = end + 1;
+                }
+                else if (is_word(type[at]))
+                {
+                    size_t end = at;
+                    while (end < type.size() && is_word(type[end])) end++;
+                    std::string word = type.substr(at, end - at);
+                    if (!is_own && script.own_types.count(word)) return kAny; // This script means another type by that name
+                    result += word;
+                    at = end;
+                }
+                else result += type[at++];
+            }
+            return result;
+        }
+
+        Described written(const Described& from, bool is_own)
+        {
+            Described result;
+            result.open = from.open;
+            for (const auto& [name, type] : from.fields) result.fields[name] = written(type, is_own);
+            for (const auto& [name, type] : from.methods) result.methods[name] = written(type, is_own);
+            return result;
+        }
+
+        std::string declare()
+        {
+            std::string declared;
+            for (size_t i = 0; i < waiting.size(); i++)
+            {
+                // Which of several scripts with one name it is can't be told, so each has what any of them does.
+                std::string name = waiting[i];
+                Described all;
+                for (const std::string& path : checker.named[name])
+                {
+                    const Described* one = checker.describe_script(path);
+                    if (!one) continue;
+                    Described has = written(*one, false);
+                    all.open |= has.open;
+                    for (const auto& [member, type] : has.fields) add_field(all.fields, member, type);
+                    for (const auto& [member, type] : has.methods) add_field(all.methods, member, type);
+                }
+                for (const auto& [member, _] : all.methods)
+                    if (all.fields.count(member)) { all.fields.erase(member); all.methods[member] = kAny; }
+                declared += checker.declare_self(types[name], all);
+            }
+            return declared;
+        }
+    };
+
+    void prepare(const std::string& name, const std::string& source, const std::string& properties, Prepared& out)
+    {
+        out.source = source;
+
+        Analysis script;
+        analyze(name, source, properties, script);
+        for (const HotComment& comment : script.parsed.hotcomments)
+            if (comment.header && (comment.content == "strict" || comment.content == "nonstrict" || comment.content == "nocheck")) explicit_modes.insert(name);
+        AstStatBlock* root = script.parsed.root;
+        if (!root || root->body.size == 0) return;
+
+        std::string declared;
+        Gotten gotten{*this, name, script, out, {}, {}, {}};
+        if (script.is_script)
+        {
+            out.script = script.script->name.value;
+            // Named after the script, as errors show it. The checker's types and values have separate names.
+            out.self = out.script;
+            while (script.own_types.count(out.self) || frontend->globals.globalScope->lookupType(out.self)) out.self += "_";
+
+            Described self;
+            self.open = script.open;
+            self.fields = script.fields;
+            for (AstStatFunction* method : script.methods) self.methods[method->name->as<AstExprIndexName>()->index.value] = kAny;
+            declared = declare_self(out.self, gotten.written(self, true));
+            prepare_methods(script, out);
+        }
+
+        // `getscript(self, "Health")` becomes `getscript__Health(self, "Health")`, which gives that script.
+        FindGotten calls;
+        if (!own_globals[name].count("getscript")) root->visit(&calls);
+        std::set<std::string> functions;
+        for (const auto& [end, asked] : calls.found)
+            if (const std::string& type = gotten.type_of(asked); !type.empty())
+            {
+                out.insertions.push_back({end, kGotten + type});
+                functions.insert(type);
+            }
+        declared += gotten.declare();
+        for (const std::string& type : functions) declared += "declare function " + ("getscript" + (kGotten + type)) + "(target: any, name: string): " + type + "? ";
+
+        if (!declared.empty()) out.insertions.push_back({root->body.data[0]->location.begin, declared});
+        std::stable_sort(out.insertions.begin(), out.insertions.end(), [](const Insertion& a, const Insertion& b) { return a.at < b.at; });
+        apply(out, source);
+    }
+
+    const std::string kGotten = "__"; // Between getscript and the type it gives
+
+    // Has the functions of a script take a self with its type.
+    void prepare_methods(const Analysis& script, Prepared& out)
+    {
+        for (AstStatFunction* method : script.methods)
+        {
+            std::string member = method->name->as<AstExprIndexName>()->index.value, takes;
+            auto callback = callbacks.find(member);
+            for (AstLocal* argument : method->func->args)
+            {
+                if (argument == method->func->args.data[0] && callback != callbacks.end() && !callback->second.empty() && !argument->annotation)
+                    takes += std::string(argument->name.value) + ": " + callback->second;
+                else takes += std::string(takes.empty() ? "" : ", ") + argument->name.value;
+            }
+            if (method->func->vararg) takes += takes.empty() ? "..." : ", ...";
+            out.methods[member] = member + "(" + takes + ")";
+        }
+
+        for (AstStatFunction* method : script.methods)
         {
             AstExprIndexName* index = method->name->as<AstExprIndexName>();
             AstExprFunction* function = method->func;
@@ -648,15 +985,13 @@ struct Checker : FileResolver, ConfigResolver
             // own self, as one does with the script it is based on.
             Position open_paren = function->argLocation->begin;
             out.insertions.push_back({{open_paren.line, open_paren.column + 1}, std::string("self: any") + (function->args.size > 0 || function->vararg ? ", " : "")});
-            out.insertions.push_back({function->body->location.begin, " local self: " + self + " = self "});
+            out.insertions.push_back({function->body->location.begin, " local self: " + out.self + " = self "});
             colons.push_back(index->opPosition);
 
             auto callback = callbacks.find(index->index.value);
             if (callback != callbacks.end() && !callback->second.empty() && function->args.size > 0 && !function->args.data[0]->annotation)
                 out.insertions.push_back({function->args.data[0]->location.end, ": " + callback->second});
         }
-        std::stable_sort(out.insertions.begin(), out.insertions.end(), [](const Insertion& a, const Insertion& b) { return a.at < b.at; });
-        apply(out, source);
     }
 
     std::vector<Position> colons;
@@ -898,9 +1233,23 @@ struct Checker : FileResolver, ConfigResolver
         return toString(error, TypeErrorToStringOptions{this});
     }
 
+    // Text without what was added to the name of getscript.
+    static std::string plain(std::string text)
+    {
+        const std::string name = "getscript";
+        for (size_t at = 0; (at = text.find(name + "__", at)) != std::string::npos;)
+        {
+            size_t end = at += name.size();
+            while (end < text.size() && is_word(text[end])) end++;
+            text.erase(at, end - at);
+        }
+        return text;
+    }
+
     // The engine's types are each a mix of two in the definitions, which says nothing to someone reading an error.
     static std::string tidy(std::string message)
     {
+        message = plain(message);
         const std::string noise = "LuauClass<", mix = " & ";
         for (size_t at = 0; (at = message.find(noise, at)) != std::string::npos;)
         {
@@ -942,6 +1291,19 @@ struct Checker : FileResolver, ConfigResolver
                 ? type + " refers to itself here with other types than its own parameters, which Luau can't work out, so this has no type"
                 : "This " + visitor.hidden + " is the function's own, not the one of " + type + ", so Luau can't work out the type. Remove " + visitor.hidden + " from the <> before the function's parameters");
         }
+    }
+
+    // Forgets what is known of a module, and of the scripts that got it.
+    void changed(const std::string& module)
+    {
+        const char* extra = nullptr;
+        std::string name = stem(module);
+        if (host.read(module.c_str(), &extra)) named[name].insert(module);
+        else if (auto found = named.find(name); found != named.end() && found->second.erase(module) && found->second.empty()) named.erase(found);
+        described.erase(module);
+        frontend->markDirty(module);
+        for (const auto& [other, script] : prepared)
+            if (script.asked.count(name)) frontend->markDirty(other);
     }
 
     void check(const std::string& name)
@@ -1014,11 +1376,12 @@ struct Checker : FileResolver, ConfigResolver
         return flatten(function->argTypes).second && gives.size() == 1 && get<AnyType>(follow(gives[0]));
     }
 
-    // The engine's take the object they are called on as anything.
+    // The engine's take the object they are called on as anything, and a script's as self.
     static bool takes_object(const FunctionType* function)
     {
         std::vector<TypeId> head = flatten(function->argTypes).first;
-        return !head.empty() && get<AnyType>(follow(head[0]));
+        bool is_named = !function->argNames.empty() && function->argNames[0];
+        return !head.empty() && get<AnyType>(follow(head[0])) && (!is_named || function->argNames[0]->name == "self");
     }
 
     // What a parameter of one of the engine's functions is, without what converts to it.
@@ -1087,7 +1450,7 @@ struct Checker : FileResolver, ConfigResolver
     bool is_script(const ModuleName& module, AstExpr* expr, TypeId type)
     {
         const ExternType* found = extern_of(type);
-        if (found) return found->definitionModuleName == module;
+        if (found) return found->definitionModuleName == module && found->name == prepared[module].self;
         AstLocal* local = local_of(expr);
         return local && !prepared[module].script.empty() && prepared[module].script == local->name.value;
     }
@@ -1127,6 +1490,7 @@ struct Checker : FileResolver, ConfigResolver
                 break;
             }
             case AutocompleteEntryKind::Binding:
+                if (plain(label) != label) break;
                 if (entry.type) suggest_value(label, *entry.type, PA_LOCAL);
                 break;
             case AutocompleteEntryKind::Keyword:
@@ -1167,7 +1531,7 @@ struct Checker : FileResolver, ConfigResolver
         const TypeId* type = expr ? module->astTypes.find(expr) : nullptr;
         if (!type) return;
         if (AstExprLocal* local = expr->as<AstExprLocal>()) return suggest_value(local->local->name.value, *type, PA_LOCAL);
-        if (AstExprGlobal* global = expr->as<AstExprGlobal>()) return suggest_value(global->name.value, *type, PA_LOCAL);
+        if (AstExprGlobal* global = expr->as<AstExprGlobal>()) return suggest_value(plain(global->name.value), *type, PA_LOCAL);
         AstExprIndexName* index = expr->as<AstExprIndexName>();
         const TypeId* owner = index ? module->astTypes.find(index->expr) : nullptr;
         if (!owner) return;
@@ -1238,7 +1602,7 @@ int guarded(void* checker, const char* module, F work)
 // Has a module read again when it is next needed, and what requires it checked again.
 PA_API void pa_changed(void* checker, const char* module)
 {
-    static_cast<Checker*>(checker)->frontend->markDirty(module);
+    static_cast<Checker*>(checker)->changed(module);
 }
 
 // Checks a module and what it requires, reporting every mistake in them.

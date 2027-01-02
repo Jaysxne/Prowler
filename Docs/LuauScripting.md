@@ -268,6 +268,9 @@ The two limits most likely to affect a game are the cost of engine calls and hav
 
 - Third-party libraries that don't use the engine can be called, but their types aren't checked.
 - A field that only other scripts set should be listed in `Properties`, so the checker knows about it.
+- `getscript(self, "Health")` has the type of the `Health` script when its name is written out as text. A function's parameters and what it returns have the types written in the script. Without them a parameter is `any`, and the built-in editor works out a simple return value, such as a property. A type the other script declares itself is also `any`.
+- If several scripts have the same name, `getscript` offers what any of them has.
+- Visual Studio Code sees the other script as it was last saved. It only looks in `Assets`, and leaves out folders with a dot in their name.
 
 ### Platforms and builds
 
